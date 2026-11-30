@@ -1614,12 +1614,11 @@ impl PeerManager {
                                 if via_id != peers.my_peer_id()
                                     && via_id != dst_peer_id
                                     && peers.has_peer(via_id)
-                                    && peers
-                                        .get_peer_min_loss_rate(via_id)
-                                        .await
-                                        .is_some_and(|loss| loss * 100.0 <= rp.max_loss_pct)
                                 {
-                                    chosen_via = Some(via_id);
+                                    let loss = peers.get_peer_min_loss_rate(via_id).await.unwrap_or(0.0);
+                                    if rp.max_loss_pct <= 0.0 || (loss * 100.0) <= rp.max_loss_pct || !peers.has_peer(dst_peer_id) {
+                                        chosen_via = Some(via_id);
+                                    }
                                 }
                             }
                         }
