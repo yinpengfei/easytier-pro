@@ -207,38 +207,35 @@ impl ClientManager {
         s.data().read().await.location().cloned()
     }
 
-    fn db(&self) -> &Db {
+    pub fn db(&self) -> &Db {
         self.storage.db()
     }
 
-    fn lookup_location(
-        client_url: &url::Url,
+    pub fn is_ip_private(ip: std::net::IpAddr) -> bool {
+        match ip {
+            std::net::IpAddr::V4(ipv4) => {
+                ipv4.is_private()
+                    || ipv4.is_loopback()
+                    || ipv4.is_unspecified()
+                    || ipv4.is_link_local()
+                    || (ipv4.octets()[0] == 100 && (ipv4.octets()[1] & 0xC0) == 64)
+            }
+            std::net::IpAddr::V6(ipv6) => {
+                ipv6.is_loopback() || ipv6.is_unspecified() || (ipv6.segments()[0] & 0xfe00) == 0xfc00
+            }
+        }
+    }
+
+    pub fn lookup_ip_location_inner(
+        ip: std::net::IpAddr,
         geoip_db: Arc<Option<maxminddb::Reader<Vec<u8>>>>,
     ) -> Option<Location> {
-        let host = client_url.host_str()?;
-        let ip: std::net::IpAddr = if let Ok(ip) = host.parse() {
-            ip
-        } else {
-            tracing::debug!("Failed to parse host as IP address: {}", host);
-            return None;
-        };
-
-        // Skip lookup for private/special IPs
-        let is_private = match ip {
-            std::net::IpAddr::V4(ipv4) => {
-                ipv4.is_private() || ipv4.is_loopback() || ipv4.is_unspecified()
-            }
-            std::net::IpAddr::V6(ipv6) => ipv6.is_loopback() || ipv6.is_unspecified(),
-        };
-
-        if is_private {
-            tracing::debug!("Skipping GeoIP lookup for special IP: {}", ip);
-            let location = Location {
+        if Self::is_ip_private(ip) {
+            return Some(Location {
                 country: "本地网络".to_string(),
                 city: None,
                 region: None,
-            };
-            return Some(location);
+            });
         }
 
         let location = if let Some(db) = &*geoip_db {
@@ -297,6 +294,26 @@ impl ClientManager {
         };
 
         Some(location)
+    }
+
+    pub fn lookup_ip_str_location(&self, ip_str: &str) -> Option<Location> {
+        let ip: std::net::IpAddr = ip_str.parse().ok()?;
+        Self::lookup_ip_location_inner(ip, self.geoip_db.clone())
+    }
+
+    fn lookup_location(
+        client_url: &url::Url,
+        geoip_db: Arc<Option<maxminddb::Reader<Vec<u8>>>>,
+    ) -> Option<Location> {
+        let host = client_url.host_str()?;
+        let ip: std::net::IpAddr = if let Ok(ip) = host.parse() {
+            ip
+        } else {
+            tracing::debug!("Failed to parse host as IP address: {}", host);
+            return None;
+        };
+
+        Self::lookup_ip_location_inner(ip, geoip_db)
     }
 }
 

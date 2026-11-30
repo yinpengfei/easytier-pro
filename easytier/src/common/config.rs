@@ -28,6 +28,52 @@ use super::env_parser;
 
 pub type Flags = crate::proto::common::FlagsInConfig;
 
+fn default_route_policy_fallback() -> bool {
+    true
+}
+
+fn default_route_policy_max_loss_pct() -> f32 {
+    20.0
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum RoutePolicyMode {
+    Default,
+    BestQuality,
+    PreferPath,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct RoutePolicyConfig {
+    pub src: String,
+    pub dst: String,
+    pub mode: RoutePolicyMode,
+    #[serde(default)]
+    pub via: Vec<String>,
+    #[serde(default = "default_route_policy_fallback")]
+    pub fallback: bool,
+    #[serde(default = "default_route_policy_max_loss_pct")]
+    pub max_loss_pct: f32,
+}
+
+pub fn ipv4_matches_pattern(ip: std::net::Ipv4Addr, pattern: &str) -> bool {
+    let p = pattern.trim();
+    if p == "*" || p.eq_ignore_ascii_case("ALL") || p == "0.0.0.0/0" {
+        return true;
+    }
+    if let Ok(cidr) = p.parse::<cidr::Ipv4Cidr>() {
+        return cidr.contains(&ip);
+    }
+    if let Ok(exact) = p.parse::<std::net::Ipv4Addr>() {
+        return exact == ip;
+    }
+    if let Ok(inet) = p.parse::<cidr::Ipv4Inet>() {
+        return inet.address() == ip;
+    }
+    false
+}
+
 pub fn gen_default_flags() -> Flags {
     #[allow(deprecated)]
     Flags {
@@ -227,6 +273,12 @@ pub trait ConfigLoader: Send + Sync {
 
     fn get_acl(&self) -> Option<Acl>;
     fn set_acl(&self, acl: Option<Acl>);
+
+    fn get_route_policies(&self) -> Vec<RoutePolicyConfig>;
+    fn set_route_policies(&self, policies: Vec<RoutePolicyConfig>);
+
+    fn get_relay_peer_whitelist(&self) -> Vec<String>;
+    fn set_relay_peer_whitelist(&self, whitelist: Vec<String>);
 
     fn get_tcp_whitelist(&self) -> Vec<String>;
     fn set_tcp_whitelist(&self, whitelist: Vec<String>);
@@ -566,6 +618,10 @@ struct Config {
 
     credential_file: Option<PathBuf>,
     source: Option<ConfigSourceConfig>,
+    #[serde(default)]
+    route_policy: Option<Vec<RoutePolicyConfig>>,
+    #[serde(default)]
+    relay_peer_whitelist: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone)]
@@ -955,6 +1011,40 @@ impl ConfigLoader for TomlConfigLoader {
 
     fn set_acl(&self, acl: Option<Acl>) {
         self.config.lock().unwrap().acl = acl;
+    }
+
+    fn get_route_policies(&self) -> Vec<RoutePolicyConfig> {
+        self.config
+            .lock()
+            .unwrap()
+            .route_policy
+            .clone()
+            .unwrap_or_default()
+    }
+
+    fn set_route_policies(&self, policies: Vec<RoutePolicyConfig>) {
+        self.config.lock().unwrap().route_policy = if policies.is_empty() {
+            None
+        } else {
+            Some(policies)
+        };
+    }
+
+    fn get_relay_peer_whitelist(&self) -> Vec<String> {
+        self.config
+            .lock()
+            .unwrap()
+            .relay_peer_whitelist
+            .clone()
+            .unwrap_or_default()
+    }
+
+    fn set_relay_peer_whitelist(&self, whitelist: Vec<String>) {
+        self.config.lock().unwrap().relay_peer_whitelist = if whitelist.is_empty() {
+            None
+        } else {
+            Some(whitelist)
+        };
     }
 
     fn get_tcp_whitelist(&self) -> Vec<String> {

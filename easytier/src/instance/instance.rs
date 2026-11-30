@@ -1389,6 +1389,7 @@ impl Instance {
 
         #[derive(Clone)]
         struct ApiRpcServiceImpl<A, B, C, D, E, F, G, H> {
+            global_ctx: ArcGlobalCtx,
             peer_mgr_rpc_service: A,
             connector_mgr_rpc_service: B,
             mapped_listener_mgr_rpc_service: C,
@@ -1417,6 +1418,10 @@ impl Instance {
             H: ConfigRpc<Controller = BaseController> + Send + Sync,
         > InstanceRpcService for ApiRpcServiceImpl<A, B, C, D, E, F, G, H>
         {
+            fn get_global_ctx(&self) -> Option<ArcGlobalCtx> {
+                Some(self.global_ctx.clone())
+            }
+
             fn get_peer_manage_service(&self) -> &dyn PeerManageRpc<Controller = BaseController> {
                 &self.peer_mgr_rpc_service
             }
@@ -1479,6 +1484,7 @@ impl Instance {
         }
 
         ApiRpcServiceImpl {
+            global_ctx: self.global_ctx.clone(),
             peer_mgr_rpc_service: PeerManagerRpcService::new(self.peer_manager.clone()),
             connector_mgr_rpc_service: ConnectorManagerRpcService(Arc::downgrade(
                 &self.conn_manager,
@@ -1593,6 +1599,9 @@ impl Instance {
     }
 
     pub async fn clear_resources(&mut self) {
+        // Old API handles can outlive an instance while the UI polls. Close
+        // listeners explicitly before a replacement binds the same ports.
+        self.listener_manager.lock().await.stop().await;
         self.peer_manager.clear_resources().await;
         #[cfg(feature = "tun")]
         let _ = self.nic_ctx.lock().await.take();

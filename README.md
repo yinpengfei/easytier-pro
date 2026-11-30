@@ -1,5 +1,7 @@
 # EasyTier
 
+This repository includes Pro extensions. See [Pro development and usage](PRO_README.md) and [verification results](docs/PRO_VERIFICATION.md).
+
 [![Github release](https://img.shields.io/github/v/tag/EasyTier/EasyTier)](https://github.com/EasyTier/EasyTier/releases)
 [![GitHub](https://img.shields.io/github/license/EasyTier/EasyTier)](https://github.com/EasyTier/EasyTier/blob/main/LICENSE)
 [![GitHub last commit](https://img.shields.io/github/last-commit/EasyTier/EasyTier)](https://github.com/EasyTier/EasyTier/commits/main)

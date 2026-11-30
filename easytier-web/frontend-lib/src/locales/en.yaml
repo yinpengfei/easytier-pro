@@ -136,6 +136,9 @@ no_tun_help: Do not use a TUN interface, suitable for environments without admin
 enable_exit_node: Enable Exit Node
 enable_exit_node_help: Allow this node to be an exit node
 
+disable_relay_data: Disable Relay Data
+disable_relay_data_help: Do not relay data packets for other peers (avoid_relay_data).
+
 relay_all_peer_rpc: Relay RPC Packets
 relay_all_peer_rpc_help: |
   Relay all peer rpc packets, even if the peer is not in the relay network whitelist.

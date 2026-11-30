@@ -43,3 +43,8 @@ easytier-gui/src-tauri/*.sys
 
 .direnv
 .flake-profile
+
+# Local Pro dependencies, packaged clients, and deployment evidence
+/.pnpm-store/
+/bin/
+/outputs/

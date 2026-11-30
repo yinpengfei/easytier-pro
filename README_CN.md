@@ -1,5 +1,7 @@
 # EasyTier
 
+本仓库包含 Pro 二次开发功能，使用与构建说明见 [Pro 开发指南](PRO_README.md)，测试范围见 [验证记录](docs/PRO_VERIFICATION.md)。
+
 [![Github release](https://img.shields.io/github/v/tag/EasyTier/EasyTier)](https://github.com/EasyTier/EasyTier/releases)
 [![GitHub](https://img.shields.io/github/license/EasyTier/EasyTier)](https://github.com/EasyTier/EasyTier/blob/main/LICENSE)
 [![GitHub last commit](https://img.shields.io/github/last-commit/EasyTier/EasyTier)](https://github.com/EasyTier/EasyTier/commits/main)

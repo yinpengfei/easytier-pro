@@ -255,6 +255,11 @@ impl<H: TunnelHandlerForListener + Send + Sync + 'static + Debug> ListenerManage
         }
     }
 
+    pub async fn stop(&mut self) {
+        self.tasks.abort_all();
+        while self.tasks.join_next().await.is_some() {}
+    }
+
     pub async fn run(&mut self) -> Result<(), Error> {
         for listener in &self.listeners {
             if listener.must_succ {

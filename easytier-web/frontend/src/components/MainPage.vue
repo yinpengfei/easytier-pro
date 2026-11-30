@@ -152,6 +152,27 @@ onUnmounted(() => {
                 </li>
                 <li>
                     <Button variant="text" class="w-full justify-start gap-x-3 pl-1.5 sidebar-button"
+                        severity="contrast" @click="router.push({ name: 'proOverview' })">
+                        <i class="pi pi-table text-xl"></i>
+                        <span class="mb-0.5">设备总览 (Pro)</span>
+                    </Button>
+                </li>
+                <li>
+                    <Button variant="text" class="w-full justify-start gap-x-3 pl-1.5 sidebar-button"
+                        severity="contrast" @click="router.push({ name: 'routePolicies' })">
+                        <i class="pi pi-directions text-xl"></i>
+                        <span class="mb-0.5">链路策略</span>
+                    </Button>
+                </li>
+                <li>
+                    <Button variant="text" class="w-full justify-start gap-x-3 pl-1.5 sidebar-button"
+                        severity="contrast" @click="router.push({ name: 'networkTemplate' })">
+                        <i class="pi pi-sliders-h text-xl"></i>
+                        <span class="mb-0.5">网络模板</span>
+                    </Button>
+                </li>
+                <li>
+                    <Button variant="text" class="w-full justify-start gap-x-3 pl-1.5 sidebar-button"
                         severity="contrast" @click="router.push({ name: 'deviceList' })">
                         <i class="pi pi-server text-xl"></i>
                         <span class="mb-0.5">{{ t('web.main.device_list') }}</span>

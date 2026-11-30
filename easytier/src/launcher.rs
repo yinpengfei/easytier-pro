@@ -164,9 +164,11 @@ impl EasyTierLauncher {
             .write()
             .unwrap()
             .replace(Arc::new(instance.get_api_rpc_service()));
-        drop(api_service);
 
         stop_signal.notified().await;
+
+        let retired_api = api_service.write().unwrap().take();
+        drop(retired_api);
 
         tasks.abort_all();
         drop(tasks);
@@ -236,7 +238,9 @@ impl EasyTierLauncher {
             }
             instance_alive.store(false, std::sync::atomic::Ordering::Relaxed);
             notifier.notify_one();
-            rt.shutdown_background();
+            // Joining the launcher thread must also wait for its runtime to
+            // release sockets before a new instance is started on those ports.
+            rt.shutdown_timeout(std::time::Duration::from_secs(2));
         }));
     }
 
@@ -844,6 +848,19 @@ impl NetworkConfig {
             flags.private_mode = enable_private_mode;
         }
 
+        if let Some(ref policies_json) = self.route_policies_json
+            && !policies_json.trim().is_empty()
+        {
+            let policies: Vec<crate::common::config::RoutePolicyConfig> =
+                serde_json::from_str(policies_json)
+                    .with_context(|| "failed to parse route_policies_json")?;
+            cfg.set_route_policies(policies);
+        }
+
+        if !self.relay_peer_whitelist.is_empty() {
+            cfg.set_relay_peer_whitelist(self.relay_peer_whitelist.clone());
+        }
+
         if let Some(encryption_algorithm) = self.encryption_algorithm.clone() {
             flags.encryption_algorithm = encryption_algorithm;
         }
@@ -1008,6 +1025,12 @@ impl NetworkConfig {
         result.enable_private_mode = Some(flags.private_mode);
 
         result.acl = config.get_acl();
+
+        let route_policies = config.get_route_policies();
+        if !route_policies.is_empty() {
+            result.route_policies_json = serde_json::to_string(&route_policies).ok();
+        }
+        result.relay_peer_whitelist = config.get_relay_peer_whitelist();
 
         if flags.relay_network_whitelist == "*" {
             result.enable_relay_network_whitelist = Some(false);

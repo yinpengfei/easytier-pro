@@ -1019,6 +1019,33 @@ impl PeerManager {
                         continue;
                     }
 
+                    let relay_peer_whitelist = global_ctx.get_relay_peer_whitelist();
+                    if !relay_peer_whitelist.is_empty() && is_relay_data_packet {
+                        let from_ip = peers.get_ipv4_by_peer_id(from_peer_id).await;
+                        let to_ip = peers.get_ipv4_by_peer_id(to_peer_id).await;
+                        let allowed = match (from_ip, to_ip) {
+                            (Some(f), Some(t)) => {
+                                relay_peer_whitelist
+                                    .iter()
+                                    .any(|p| crate::common::config::ipv4_matches_pattern(f, p))
+                                    && relay_peer_whitelist
+                                        .iter()
+                                        .any(|p| crate::common::config::ipv4_matches_pattern(t, p))
+                            }
+                            _ => false,
+                        };
+                        if !allowed {
+                            tracing::debug!(
+                                ?from_peer_id,
+                                ?to_peer_id,
+                                ?from_ip,
+                                ?to_ip,
+                                "drop forwarded relay data not in relay_peer_whitelist"
+                            );
+                            continue;
+                        }
+                    }
+
                     if hdr.forward_counter > 7 {
                         tracing::warn!(?hdr, "forward counter exceed, drop packet");
                         continue;
@@ -1496,6 +1523,31 @@ impl PeerManager {
         result
     }
 
+    async fn send_msg_default(
+        peers: &Arc<PeerMap>,
+        foreign_network_client: &Arc<ForeignNetworkClient>,
+        relay_peer_map: &Arc<RelayPeerMap>,
+        msg: ZCPacket,
+        dst_peer_id: PeerId,
+        policy: NextHopPolicy,
+    ) -> Result<(), Error> {
+        if peers.has_peer(dst_peer_id) {
+            peers.send_msg_directly(msg, dst_peer_id).await
+        } else if foreign_network_client.has_next_hop(dst_peer_id) {
+            foreign_network_client.send_msg(msg, dst_peer_id).await
+        } else if let Some(gateway) = peers.get_gateway_peer_id(dst_peer_id, policy.clone()).await {
+            if peers.has_peer(gateway) || foreign_network_client.has_next_hop(gateway) {
+                relay_peer_map.send_msg(msg, dst_peer_id, policy).await
+            } else {
+                Err(Error::RouteError(None))
+            }
+        } else if foreign_network_client.has_next_hop(dst_peer_id) {
+            foreign_network_client.send_msg(msg, dst_peer_id).await
+        } else {
+            Err(Error::RouteError(None))
+        }
+    }
+
     async fn send_msg_internal(
         peers: &Arc<PeerMap>,
         foreign_network_client: &Arc<ForeignNetworkClient>,
@@ -1504,31 +1556,136 @@ impl PeerManager {
         msg: ZCPacket,
         dst_peer_id: PeerId,
     ) -> Result<(), Error> {
-        let policy =
-            Self::get_next_hop_policy(msg.peer_manager_header().unwrap().is_latency_first());
-        let packet_type = msg.peer_manager_header().unwrap().packet_type;
+        let hdr = msg.peer_manager_header().unwrap();
+        let policy = Self::get_next_hop_policy(hdr.is_latency_first());
+        let packet_type = hdr.packet_type;
+        let from_peer_id = hdr.from_peer_id.get();
+        let is_data_packet = Self::is_relay_data_zc_packet(&msg);
         let msg_len = msg.buf_len() as u64;
-        let send_result = if peers.has_peer(dst_peer_id) {
-            peers.send_msg_directly(msg, dst_peer_id).await
-        } else if foreign_network_client.has_next_hop(dst_peer_id) {
-            foreign_network_client.send_msg(msg, dst_peer_id).await
-        } else if let Some(gateway) = peers.get_gateway_peer_id(dst_peer_id, policy.clone()).await {
-            if peers.has_peer(gateway) || foreign_network_client.has_next_hop(gateway) {
-                relay_peer_map.send_msg(msg, dst_peer_id, policy).await
-            } else {
-                tracing::warn!(
-                    ?gateway,
-                    ?dst_peer_id,
-                    "cannot send msg to peer through gateway"
-                );
-                Err(Error::RouteError(None))
+
+        let mut custom_mode = None;
+        if is_data_packet {
+            let route_policies = peers.global_ctx().get_route_policies();
+            if !route_policies.is_empty() {
+                if let (Some(src_ip), Some(dst_ip), Some(local_ip)) = (
+                    peers.get_ipv4_by_peer_id(from_peer_id).await,
+                    peers.get_ipv4_by_peer_id(dst_peer_id).await,
+                    peers.global_ctx().get_ipv4().map(|x| x.address()),
+                ) {
+                    for rp in route_policies.iter() {
+                        let is_path_relay = rp
+                            .via
+                            .iter()
+                            .any(|hop| hop.parse::<std::net::Ipv4Addr>().ok() == Some(local_ip));
+                        if (from_peer_id == peers.my_peer_id() || is_path_relay)
+                            && crate::common::config::ipv4_matches_pattern(src_ip, &rp.src)
+                            && crate::common::config::ipv4_matches_pattern(dst_ip, &rp.dst)
+                        {
+                            custom_mode = Some(rp.clone());
+                            break;
+                        }
+                    }
+                }
             }
-        } else if foreign_network_client.has_next_hop(dst_peer_id) {
-            // check foreign network again. so in happy path we can avoid extra check
-            foreign_network_client.send_msg(msg, dst_peer_id).await
+        }
+
+        let send_result = if let Some(rp) = custom_mode {
+            match rp.mode {
+                crate::common::config::RoutePolicyMode::PreferPath => {
+                    // Each Pro relay advances one position in the ordered path.
+                    // Forwarded packets retain their original source/destination IDs.
+                    let next_index = if from_peer_id == peers.my_peer_id() {
+                        0
+                    } else {
+                        let local_ip = peers.global_ctx().get_ipv4().map(|x| x.address());
+                        rp.via
+                            .iter()
+                            .position(|hop| hop.parse::<std::net::Ipv4Addr>().ok() == local_ip)
+                            .map(|index| index + 1)
+                            .unwrap_or(rp.via.len())
+                    };
+                    let next_via = rp.via.get(next_index);
+                    let mut chosen_via = None;
+                    if let Some(via_str) = next_via {
+                        if let Ok(via_ip) = via_str.trim().parse::<std::net::Ipv4Addr>() {
+                            if let Some(via_id) = peers.get_peer_id_by_ipv4(&via_ip).await {
+                                // A non-direct route to the waypoint may pass through the
+                                // destination or a previous waypoint and cause a loop.
+                                if via_id != peers.my_peer_id()
+                                    && via_id != dst_peer_id
+                                    && peers.has_peer(via_id)
+                                    && peers
+                                        .get_peer_min_loss_rate(via_id)
+                                        .await
+                                        .is_some_and(|loss| loss * 100.0 <= rp.max_loss_pct)
+                                {
+                                    chosen_via = Some(via_id);
+                                }
+                            }
+                        }
+                    }
+                    if let Some(via_id) = chosen_via {
+                        peers.send_msg_directly(msg, via_id).await
+                    } else if (next_via.is_none() && from_peer_id != peers.my_peer_id())
+                        || rp.fallback
+                    {
+                        Self::send_msg_default(
+                            peers,
+                            foreign_network_client,
+                            relay_peer_map,
+                            msg,
+                            dst_peer_id,
+                            policy,
+                        )
+                        .await
+                    } else {
+                        Err(Error::RouteError(Some(
+                            "prefer_path relay unavailable and fallback disabled".to_string(),
+                        )))
+                    }
+                }
+                crate::common::config::RoutePolicyMode::BestQuality => {
+                    if let Some(gateway) = peers
+                        .get_gateway_peer_id(dst_peer_id, NextHopPolicy::LeastCost)
+                        .await
+                    {
+                        if gateway != dst_peer_id && gateway != peers.my_peer_id() {
+                            relay_peer_map
+                                .send_msg(msg, dst_peer_id, NextHopPolicy::LeastCost)
+                                .await
+                        } else if peers.has_peer(dst_peer_id) {
+                            peers.send_msg_directly(msg, dst_peer_id).await
+                        } else {
+                            Err(Error::RouteError(None))
+                        }
+                    } else if peers.has_peer(dst_peer_id) {
+                        peers.send_msg_directly(msg, dst_peer_id).await
+                    } else {
+                        Err(Error::RouteError(None))
+                    }
+                }
+                crate::common::config::RoutePolicyMode::Default => {
+                    Self::send_msg_default(
+                        peers,
+                        foreign_network_client,
+                        relay_peer_map,
+                        msg,
+                        dst_peer_id,
+                        policy,
+                    )
+                    .await
+                }
+            }
         } else {
-            tracing::debug!(?dst_peer_id, "no gateway for peer");
-            Err(Error::RouteError(None))
+            Self::send_msg_default(
+                peers,
+                foreign_network_client,
+                relay_peer_map,
+                msg,
+                dst_peer_id,
+                policy,
+            )
+            .await
         };
 
         if send_result.is_ok()
@@ -2363,6 +2520,139 @@ mod tests {
         ] {
             assert!(!PeerManager::is_relay_data_packet(packet_type as u8));
         }
+    }
+
+    #[tokio::test]
+    async fn pro_prefer_path_visits_ordered_relays_and_falls_back() {
+        use crate::common::config::{RoutePolicyConfig, RoutePolicyMode};
+
+        let mut nodes = Vec::new();
+        for index in 1..=4 {
+            let (send, _recv) = create_packet_recv_chan();
+            let ctx = get_mock_global_ctx();
+            ctx.set_ipv4(Some(format!("10.42.0.{index}/24").parse().unwrap()));
+            let node = Arc::new(PeerManager::new(RouteAlgoType::Ospf, ctx, send));
+            node.run().await.unwrap();
+            nodes.push(node);
+        }
+        // Every node has a direct connection to the destination. Both relays
+        // must still forward data when a two-waypoint path is installed.
+        for a in 0..nodes.len() {
+            for b in a + 1..nodes.len() {
+                connect_peer_manager(nodes[a].clone(), nodes[b].clone()).await;
+                wait_route_appear(nodes[a].clone(), nodes[b].clone())
+                    .await
+                    .unwrap();
+            }
+        }
+        let policy = RoutePolicyConfig {
+            src: "10.42.0.1".into(),
+            dst: "10.42.0.4".into(),
+            mode: RoutePolicyMode::PreferPath,
+            via: vec!["10.42.0.2".into(), "10.42.0.3".into()],
+            fallback: false,
+            max_loss_pct: 15.0,
+        };
+        for node in &nodes {
+            node.get_global_ctx()
+                .set_route_policies(vec![policy.clone()]);
+        }
+        for relay in &nodes[1..3] {
+            relay
+                .get_global_ctx()
+                .set_relay_peer_whitelist(vec!["10.42.0.1".into(), "10.42.0.4".into()]);
+        }
+        wait_for_condition(
+            || {
+                let nodes = nodes.clone();
+                async move {
+                    for observer in &nodes {
+                        for (index, target) in nodes.iter().enumerate() {
+                            let expected = format!("10.42.0.{}", index + 1).parse().unwrap();
+                            if observer
+                                .peers
+                                .get_ipv4_by_peer_id(target.my_peer_id())
+                                .await
+                                != Some(expected)
+                            {
+                                return false;
+                            }
+                        }
+                    }
+                    true
+                }
+            },
+            Duration::from_secs(5),
+        )
+        .await;
+
+        let send = || {
+            let mut pkt = ZCPacket::new_with_payload(b"pro-path-regression");
+            pkt.fill_peer_manager_hdr(
+                nodes[0].my_peer_id(),
+                nodes[3].my_peer_id(),
+                PacketType::Data as u8,
+            );
+            pkt
+        };
+        PeerManager::send_msg_internal(
+            &nodes[0].peers,
+            &nodes[0].foreign_network_client,
+            &nodes[0].relay_peer_map,
+            None,
+            send(),
+            nodes[3].my_peer_id(),
+        )
+        .await
+        .unwrap();
+        for relay in &nodes[1..3] {
+            wait_for_condition(
+                || {
+                    let relay = relay.clone();
+                    async move {
+                        metric_value(
+                            &relay,
+                            MetricName::TrafficPacketsForwarded,
+                            &network_labels(&relay),
+                        ) > 0
+                    }
+                },
+                Duration::from_secs(5),
+            )
+            .await;
+        }
+
+        let mut unavailable = policy;
+        unavailable.via = vec!["10.42.0.99".into()];
+        nodes[0]
+            .get_global_ctx()
+            .set_route_policies(vec![unavailable.clone()]);
+        assert!(
+            PeerManager::send_msg_internal(
+                &nodes[0].peers,
+                &nodes[0].foreign_network_client,
+                &nodes[0].relay_peer_map,
+                None,
+                send(),
+                nodes[3].my_peer_id()
+            )
+            .await
+            .is_err()
+        );
+        unavailable.fallback = true;
+        nodes[0]
+            .get_global_ctx()
+            .set_route_policies(vec![unavailable]);
+        PeerManager::send_msg_internal(
+            &nodes[0].peers,
+            &nodes[0].foreign_network_client,
+            &nodes[0].relay_peer_map,
+            None,
+            send(),
+            nodes[3].my_peer_id(),
+        )
+        .await
+        .unwrap();
     }
 
     #[test]

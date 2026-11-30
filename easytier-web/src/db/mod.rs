@@ -33,12 +33,48 @@ impl Db {
         let db = Self::prepare_db(db_path.to_string().as_str()).await?;
         let orm_db = SqlxSqliteConnector::from_sqlx_sqlite_pool(db.clone());
         migrator::Migrator::up(&orm_db, None).await?;
+        Self::init_pro_tables(&db).await?;
 
         Ok(Self {
             db_path: db_path.to_string(),
             db,
             orm_db,
         })
+    }
+
+    async fn init_pro_tables(db: &SqlitePool) -> anyhow::Result<()> {
+        sqlx::query(
+            r#"
+            CREATE TABLE IF NOT EXISTS device_metadata (
+                user_id INTEGER NOT NULL,
+                device_id TEXT NOT NULL,
+                alias TEXT NOT NULL DEFAULT '',
+                tags TEXT NOT NULL DEFAULT '[]',
+                PRIMARY KEY (user_id, device_id)
+            );
+            CREATE TABLE IF NOT EXISTS route_policies (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                priority INTEGER NOT NULL DEFAULT 100,
+                src TEXT NOT NULL,
+                dst TEXT NOT NULL,
+                mode TEXT NOT NULL,
+                via TEXT NOT NULL DEFAULT '[]',
+                fallback INTEGER NOT NULL DEFAULT 1,
+                max_loss_pct REAL NOT NULL DEFAULT 20.0,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                protect_relay INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS network_templates (
+                user_id INTEGER PRIMARY KEY,
+                template_json TEXT NOT NULL
+            );
+            "#,
+        )
+        .execute(db)
+        .await?;
+        Ok(())
     }
 
     pub async fn memory_db() -> Self {

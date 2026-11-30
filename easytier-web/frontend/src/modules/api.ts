@@ -59,6 +59,55 @@ export interface ParseConfigResponse {
     error?: string;
 }
 
+export interface ProMachineOverview {
+    device_id: string;
+    hostname: string;
+    version: string;
+    real_ip: string;
+    client_url: string;
+    location: string;
+    alias: string;
+    tags: string[];
+    virtual_ipv4: string;
+    network_length: number;
+    instance_id: string | null;
+    running: boolean;
+    disable_relay_data: boolean;
+    relay_peer_whitelist: string[];
+    proxy_cidrs: string[];
+    nat_type: string;
+    rx_bytes: number;
+    tx_bytes: number;
+    peer_count: number;
+    last_online: string;
+}
+
+export interface ProRoutePolicy {
+    id: string;
+    priority: number;
+    src: string;
+    dst: string;
+    mode: 'prefer_path' | 'best_quality' | 'default';
+    via: string[];
+    fallback: boolean;
+    max_loss_pct: number;
+    enabled: boolean;
+    protect_relay: boolean;
+}
+
+export interface ProNetworkTemplate {
+    network_name: string;
+    network_secret: string;
+    network_length: number;
+    peer_urls: string[];
+    listener_urls: string[];
+    disable_relay_data: boolean;
+    latency_first: boolean;
+    enable_kcp_proxy: boolean;
+    multi_thread: boolean;
+    bind_device: boolean;
+}
+
 export class ApiClient {
     private client: AxiosInstance;
     private authFailedCb: Function | undefined;
@@ -193,6 +242,45 @@ export class ApiClient {
 
     public get_remote_client(machine_id: string): Api.RemoteClient {
         return new WebRemoteClient(machine_id, this.client);
+    }
+
+    public async get_pro_overview(): Promise<ProMachineOverview[]> {
+        return await this.client.get<any, ProMachineOverview[]>('/pro/overview');
+    }
+
+    public async update_pro_metadata(machine_id: string, alias: string, tags: string[]): Promise<void> {
+        await this.client.put(`/pro/metadata/${machine_id}`, { alias, tags });
+    }
+
+    public async list_pro_policies(): Promise<ProRoutePolicy[]> {
+        return await this.client.get<any, ProRoutePolicy[]>('/pro/policies');
+    }
+
+    public async create_pro_policy(policy: Omit<ProRoutePolicy, 'id'> & { id?: string }): Promise<ProRoutePolicy> {
+        return await this.client.post<any, ProRoutePolicy>('/pro/policies', policy);
+    }
+
+    public async update_pro_policy(id: string, policy: Partial<ProRoutePolicy>): Promise<void> {
+        await this.client.put(`/pro/policies/${id}`, policy);
+    }
+
+    public async delete_pro_policy(id: string): Promise<void> {
+        await this.client.delete(`/pro/policies/${id}`);
+    }
+
+    public async get_pro_template(): Promise<ProNetworkTemplate | null> {
+        return await this.client.get<any, ProNetworkTemplate | null>('/pro/template');
+    }
+
+    public async update_pro_template(tpl: ProNetworkTemplate): Promise<void> {
+        await this.client.put('/pro/template', tpl);
+    }
+
+    public async join_pro_template(
+        machine_id: string,
+        payload: { virtual_ipv4: string; alias?: string; tags?: string[]; disable_relay_data?: boolean }
+    ): Promise<void> {
+        await this.client.post(`/pro/template/join/${machine_id}`, payload);
     }
 }
 

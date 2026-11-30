@@ -50,6 +50,10 @@ impl PeerMap {
         }
     }
 
+    pub fn global_ctx(&self) -> &ArcGlobalCtx {
+        &self.global_ctx
+    }
+
     async fn add_new_peer(&self, peer: Peer) {
         let peer_id = peer.peer_node_id;
         self.peer_map.insert(peer_id, Arc::new(peer));
@@ -246,6 +250,28 @@ impl PeerMap {
             }
         }
         None
+    }
+
+    pub async fn get_ipv4_by_peer_id(&self, peer_id: PeerId) -> Option<std::net::Ipv4Addr> {
+        if peer_id == self.my_peer_id {
+            return self.global_ctx.get_ipv4().map(|inet| inet.address());
+        }
+        self.get_route_peer_info(peer_id)
+            .await
+            .and_then(|info| info.ipv4_addr.map(|ip| ip.into()))
+    }
+
+    pub async fn get_peer_min_loss_rate(&self, peer_id: PeerId) -> Option<f32> {
+        let conns = self.list_peer_conns(peer_id).await?;
+        let mut min_loss: Option<f32> = None;
+        for conn in conns {
+            let loss = conn.loss_rate;
+            min_loss = Some(match min_loss {
+                Some(cur) => cur.min(loss),
+                None => loss,
+            });
+        }
+        min_loss
     }
 
     pub async fn get_origin_my_peer_id(

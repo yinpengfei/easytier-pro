@@ -390,5 +390,6 @@ impl NetworkApi {
                 "/api/v1/machines/:machine-id/networks/metas",
                 post(Self::handle_get_network_metas),
             )
+            .merge(super::pro::ProApi::build_route())
     }
 }

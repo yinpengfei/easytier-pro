@@ -14,6 +14,9 @@ import Login from './components/Login.vue'
 import DeviceList from './components/DeviceList.vue'
 import DeviceManagement from './components/DeviceManagement.vue'
 import Dashboard from './components/Dashboard.vue'
+import ProOverview from './components/ProOverview.vue'
+import RoutePolicies from './components/RoutePolicies.vue'
+import NetworkTemplate from './components/NetworkTemplate.vue'
 import DialogService from 'primevue/dialogservice';
 import ToastService from 'primevue/toastservice';
 import ConfigGenerator from './components/ConfigGenerator.vue'
@@ -43,6 +46,21 @@ const routes = [
                 alias: 'dashboard',
                 name: 'dashboard',
                 component: Dashboard,
+            },
+            {
+                path: 'pro/overview',
+                name: 'proOverview',
+                component: ProOverview,
+            },
+            {
+                path: 'pro/policies',
+                name: 'routePolicies',
+                component: RoutePolicies,
+            },
+            {
+                path: 'pro/template',
+                name: 'networkTemplate',
+                component: NetworkTemplate,
             },
             {
                 path: 'deviceList',

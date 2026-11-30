@@ -241,6 +241,9 @@ pub struct GlobalCtx {
     /// OSPF propagated trusted keys (peer pubkeys and admin credentials)
     /// Stored in ArcSwap for lock-free reads and atomic batch updates
     trusted_keys: Arc<TrustedKeyMapManager>,
+
+    route_policies: ArcSwap<Vec<super::config::RoutePolicyConfig>>,
+    relay_peer_whitelist: ArcSwap<Vec<String>>,
 }
 
 impl std::fmt::Debug for GlobalCtx {
@@ -304,9 +307,14 @@ impl GlobalCtx {
         let stun_info_collector = Arc::new(stun_info_collector);
 
         let flags = config_fs.get_flags();
+        let route_policies = config_fs.get_route_policies();
+        let relay_peer_whitelist = config_fs.get_relay_peer_whitelist();
 
         let base_feature_flags = PeerFeatureFlag::default();
-        let feature_flags = Self::derive_feature_flags(&flags, base_feature_flags);
+        let mut feature_flags = Self::derive_feature_flags(&flags, base_feature_flags);
+        if !relay_peer_whitelist.is_empty() {
+            feature_flags.avoid_relay_data = true;
+        }
 
         let credential_storage_path = config_fs.get_credential_file();
         let credential_manager = Arc::new(CredentialManager::new(credential_storage_path));
@@ -352,7 +360,34 @@ impl GlobalCtx {
             credential_manager,
 
             trusted_keys: Arc::new(TrustedKeyMapManager::new()),
+
+            route_policies: ArcSwap::new(Arc::new(route_policies)),
+            relay_peer_whitelist: ArcSwap::new(Arc::new(relay_peer_whitelist)),
         }
+    }
+
+    pub fn get_route_policies(&self) -> Arc<Vec<super::config::RoutePolicyConfig>> {
+        self.route_policies.load_full()
+    }
+
+    pub fn set_route_policies(&self, policies: Vec<super::config::RoutePolicyConfig>) {
+        self.config.set_route_policies(policies.clone());
+        self.route_policies.store(Arc::new(policies));
+    }
+
+    pub fn get_relay_peer_whitelist(&self) -> Arc<Vec<String>> {
+        self.relay_peer_whitelist.load_full()
+    }
+
+    pub fn set_relay_peer_whitelist(&self, whitelist: Vec<String>) {
+        self.config.set_relay_peer_whitelist(whitelist.clone());
+        self.relay_peer_whitelist.store(Arc::new(whitelist));
+        self.set_flags(self.get_flags());
+    }
+
+    fn apply_relay_whitelist_flag(&self, mut feature_flags: PeerFeatureFlag) -> PeerFeatureFlag {
+        feature_flags.avoid_relay_data |= !self.relay_peer_whitelist.load().is_empty();
+        feature_flags
     }
 
     pub fn subscribe(&self) -> EventBusSubscriber {
@@ -534,10 +569,11 @@ impl GlobalCtx {
 
     pub fn set_flags(&self, flags: Flags) {
         self.config.set_flags(flags.clone());
-        self.feature_flags.store(Self::derive_feature_flags(
-            &flags,
-            self.base_feature_flags.load(),
-        ));
+        self.feature_flags
+            .store(self.apply_relay_whitelist_flag(Self::derive_feature_flags(
+                &flags,
+                self.base_feature_flags.load(),
+            )));
         self.flags.store(Arc::new(flags));
     }
 
@@ -610,11 +646,9 @@ impl GlobalCtx {
     pub fn set_base_advertised_feature_flags(&self, feature_flags: PeerFeatureFlag) {
         self.base_feature_flags.store(feature_flags);
         let flags = self.flags.load();
-        self.feature_flags
-            .store(Self::apply_disable_relay_data_flag(
-                flags.as_ref(),
-                feature_flags,
-            ));
+        self.feature_flags.store(self.apply_relay_whitelist_flag(
+            Self::apply_disable_relay_data_flag(flags.as_ref(), feature_flags),
+        ));
     }
 
     /// Set the avoid-relay preference that is independent of disable_relay_data.
@@ -628,7 +662,9 @@ impl GlobalCtx {
 
         let mut feature_flags = self.feature_flags.load();
         let previous = feature_flags.avoid_relay_data;
-        feature_flags.avoid_relay_data = avoid_relay_data || self.flags.load().disable_relay_data;
+        feature_flags.avoid_relay_data = avoid_relay_data
+            || self.flags.load().disable_relay_data
+            || !self.relay_peer_whitelist.load().is_empty();
         self.feature_flags.store(feature_flags);
         previous != feature_flags.avoid_relay_data
     }
@@ -931,6 +967,25 @@ pub mod tests {
         let advertised_feature_flags = global_ctx.get_feature_flags();
         assert!(!advertised_feature_flags.avoid_relay_data);
         assert!(advertised_feature_flags.is_public_server);
+    }
+
+    #[tokio::test]
+    async fn pro_relay_whitelist_advertisement_survives_runtime_updates() {
+        let ctx = GlobalCtx::new(TomlConfigLoader::default());
+        ctx.set_relay_peer_whitelist(vec!["10.42.0.1".into()]);
+        assert!(ctx.get_feature_flags().avoid_relay_data);
+        ctx.set_flags(ctx.get_flags());
+        assert!(ctx.get_feature_flags().avoid_relay_data);
+        ctx.set_avoid_relay_data_preference(false);
+        assert!(ctx.get_feature_flags().avoid_relay_data);
+        ctx.set_base_advertised_feature_flags(PeerFeatureFlag::default());
+        assert!(ctx.get_feature_flags().avoid_relay_data);
+        ctx.set_relay_peer_whitelist(vec![]);
+        assert!(!ctx.get_feature_flags().avoid_relay_data);
+        ctx.set_avoid_relay_data_preference(true);
+        ctx.set_relay_peer_whitelist(vec!["10.42.0.1".into()]);
+        ctx.set_relay_peer_whitelist(vec![]);
+        assert!(ctx.get_feature_flags().avoid_relay_data);
     }
 
     #[tokio::test]

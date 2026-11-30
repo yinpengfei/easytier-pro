@@ -32,6 +32,7 @@ pub struct NetworkInstanceManager {
     instance_error_messages: Arc<DashMap<uuid::Uuid, String>>,
     config_dir: Option<PathBuf>,
     guard_counter: Arc<()>,
+    mutation_lock: tokio::sync::Mutex<()>,
 }
 
 impl Default for NetworkInstanceManager {
@@ -49,6 +50,7 @@ impl NetworkInstanceManager {
             instance_error_messages: Arc::new(DashMap::new()),
             config_dir: None,
             guard_counter: Arc::new(()),
+            mutation_lock: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -118,6 +120,36 @@ impl NetworkInstanceManager {
             self.start_instance_task(instance_id)?;
         }
         Ok(instance_id)
+    }
+
+    pub(crate) async fn lock_mutations(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.mutation_lock.lock().await
+    }
+
+    pub(crate) async fn wait_instance_ready(&self, instance_id: &uuid::Uuid) -> anyhow::Result<()> {
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            if self.get_instance_service(instance_id).is_some() {
+                return Ok(());
+            }
+            let error = self
+                .instance_map
+                .get(instance_id)
+                .ok_or_else(|| {
+                    anyhow::anyhow!("instance {} disappeared during startup", instance_id)
+                })?
+                .get_latest_error_msg();
+            if let Some(error) = error {
+                anyhow::bail!("instance {} failed to start: {}", instance_id, error);
+            }
+            if tokio::time::Instant::now() >= deadline {
+                anyhow::bail!(
+                    "instance {} did not become ready within 10 seconds",
+                    instance_id
+                );
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
     }
 
     pub fn retain_network_instance(
@@ -521,6 +553,65 @@ impl Display for proto::api::instance::PeerConnInfo {
 mod tests {
     use super::*;
     use crate::common::config::*;
+
+    #[tokio::test]
+    async fn pro_reload_releases_listener_while_old_api_is_retained() {
+        use std::time::Duration;
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let cfg = TomlConfigLoader::default();
+        cfg.set_listeners(vec![format!("tcp://127.0.0.1:{port}").parse().unwrap()]);
+        let mut flags = cfg.get_flags();
+        flags.no_tun = true;
+        flags.enable_ipv6 = false;
+        cfg.set_flags(flags);
+        let id = cfg.get_id();
+        let manager = NetworkInstanceManager::new();
+        let control = ConfigFileControl::new(None, ConfigFilePermission::default());
+        for round in 0..12 {
+            manager
+                .run_network_instance(cfg.clone(), true, control.clone())
+                .unwrap();
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+            loop {
+                if manager.get_instance_service(&id).is_some() {
+                    break;
+                }
+                if let Some(info) = manager.get_network_info(&id).await {
+                    assert!(
+                        info.error_msg.is_none(),
+                        "reload {round} failed: {:?}",
+                        info.error_msg
+                    );
+                }
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "reload {round} timed out"
+                );
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            let old_api = manager.get_instance_service(&id).unwrap();
+            let connection = tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port))
+                .await
+                .unwrap();
+            manager.delete_network_instance(vec![id]).unwrap();
+            // The UI can retain an old service while polling. It must not keep
+            // the listening socket alive after the instance has been stopped.
+            let rebound =
+                tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)).await;
+            assert!(
+                rebound.is_ok(),
+                "reload {round} did not release its listener: {:?}",
+                rebound.err()
+            );
+            drop(rebound);
+            drop(connection);
+            drop(old_api);
+        }
+    }
 
     #[tokio::test]
     #[serial_test::serial]

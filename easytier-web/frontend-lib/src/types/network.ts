@@ -126,6 +126,7 @@ export interface NetworkConfig {
   bind_device?: boolean
   no_tun?: boolean
   enable_exit_node?: boolean
+  disable_relay_data?: boolean
   relay_all_peer_rpc?: boolean
   need_p2p?: boolean
   multi_thread?: boolean
@@ -139,6 +140,8 @@ export interface NetworkConfig {
 
   enable_relay_network_whitelist?: boolean
   relay_network_whitelist: string[]
+  relay_peer_whitelist?: string[]
+  route_policies_json?: string
 
   enable_manual_routes: boolean
   routes: string[]

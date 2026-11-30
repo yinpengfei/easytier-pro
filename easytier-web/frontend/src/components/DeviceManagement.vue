@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import { NetworkTypes, Utils, Api, RemoteManagement } from 'easytier-frontend-lib';
-import { computed } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import ApiClient from '../modules/api';
 
-
 const props = defineProps<{
     api: ApiClient;
-    deviceList: Array<Utils.DeviceInfo> | undefined;
+    deviceList?: Array<Utils.DeviceInfo> | undefined;
+    propDeviceId?: string;
+    propInstanceId?: string;
 }>();
 
 const emits = defineEmits(['update']);
@@ -15,12 +16,17 @@ const emits = defineEmits(['update']);
 const route = useRoute();
 const router = useRouter();
 
+const internalInstanceId = ref(props.propInstanceId || '');
+watch(() => props.propInstanceId, (val) => {
+    if (val !== undefined) internalInstanceId.value = val;
+});
+
 const deviceId = computed<string>(() => {
-    return route.params.deviceId as string;
+    return props.propDeviceId || (route.params.deviceId as string);
 });
 
 const instanceId = computed<string>(() => {
-    return route.params.instanceId as string;
+    return props.propDeviceId ? internalInstanceId.value : (route.params.instanceId as string);
 });
 
 const deviceInfo = computed<Utils.DeviceInfo | undefined | null>(() => {
@@ -32,8 +38,11 @@ const selectedInstanceId = computed({
         return instanceId.value;
     },
     set(value: string) {
-        console.log("selectedInstanceId", value);
-        router.push({ name: 'deviceManagement', params: { deviceId: deviceId.value, instanceId: value } });
+        if (props.propDeviceId) {
+            internalInstanceId.value = value;
+        } else {
+            router.push({ name: 'deviceManagement', params: { deviceId: deviceId.value, instanceId: value } });
+        }
     }
 });
 

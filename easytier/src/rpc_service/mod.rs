@@ -19,6 +19,10 @@ pub mod remote_client;
 pub type ApiRpcServer<T> = self::api::ApiRpcServer<T>;
 
 pub trait InstanceRpcService: Sync + Send {
+    fn get_global_ctx(&self) -> Option<crate::common::global_ctx::ArcGlobalCtx> {
+        None
+    }
+
     fn get_peer_manage_service(
         &self,
     ) -> &dyn crate::proto::api::instance::PeerManageRpc<

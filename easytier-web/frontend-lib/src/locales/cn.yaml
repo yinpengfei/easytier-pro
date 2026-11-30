@@ -137,6 +137,9 @@ no_tun_help: 不使用 TUN 网卡，适合无管理员权限时使用。本节�
 enable_exit_node: 启用出口节点
 enable_exit_node_help: 允许此节点成为出口节点
 
+disable_relay_data: 禁止中继业务流量
+disable_relay_data_help: 不帮其他节点转发业务数据包（防被公网节点蹭带宽）。
+
 relay_all_peer_rpc: 转发RPC包
 relay_all_peer_rpc_help: |
   允许转发所有对等节点的RPC数据包，即使对等节点不在转发网络白名单中。

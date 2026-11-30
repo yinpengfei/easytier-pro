@@ -2,6 +2,7 @@ mod auth;
 pub(crate) mod captcha;
 mod network;
 pub(crate) mod oidc;
+mod pro;
 mod rpc;
 mod users;
 
