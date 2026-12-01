@@ -264,7 +264,7 @@ const submitJoin = async () => {
                         <span v-if="data.virtual_ipv4" class="font-mono font-medium">
                             {{ data.virtual_ipv4 }}/{{ data.network_length }}
                         </span>
-                        <span v-else class="text-gray-400">未入网</span>
+                        <span v-else class="text-gray-400">{{ data.running ? 'IP 待确认' : '未入网' }}</span>
                         <Tag
                             :value="data.running ? '运行中' : '停止'"
                             :severity="data.running ? 'success' : 'secondary'"
@@ -329,7 +329,7 @@ const submitJoin = async () => {
                 <template #body="{ data }">
                     <div class="flex items-center gap-1">
                         <Button
-                            v-if="!data.instance_id"
+                            v-if="!data.instance_id && !data.running"
                             label="入网"
                             icon="pi pi-plus"
                             size="small"

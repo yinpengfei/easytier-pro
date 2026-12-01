@@ -23,6 +23,7 @@ const MAX_IN_FLIGHT: usize = 8;
 #[derive(Debug, Clone, Default)]
 pub struct InstanceStats {
     pub running: bool,
+    pub virtual_ipv4: Option<(std::net::Ipv4Addr, u32)>,
     pub nat_type: String,
     pub public_ips: Vec<String>,
     pub rx_bytes: u64,
@@ -83,13 +84,20 @@ impl OverviewCache {
                 peer_count: info.peers.len(),
                 ..Default::default()
             };
-            if let Some(stun) = info.my_node_info.and_then(|node| node.stun_info) {
-                stats.nat_type = format!(
-                    "{:?}",
-                    easytier::proto::common::NatType::try_from(stun.udp_nat_type)
-                        .unwrap_or_default()
-                );
-                stats.public_ips = stun.public_ip;
+            if let Some(node) = info.my_node_info {
+                stats.virtual_ipv4 = node.virtual_ipv4.and_then(|inet| {
+                    let addr: std::net::Ipv4Addr = inet.address?.into();
+                    (!addr.is_unspecified() && inet.network_length <= 32)
+                        .then_some((addr, inet.network_length))
+                });
+                if let Some(stun) = node.stun_info {
+                    stats.nat_type = format!(
+                        "{:?}",
+                        easytier::proto::common::NatType::try_from(stun.udp_nat_type)
+                            .unwrap_or_default()
+                    );
+                    stats.public_ips = stun.public_ip;
+                }
             }
             for conn in info.peers.iter().flat_map(|peer| &peer.conns) {
                 if let Some(counts) = &conn.stats {

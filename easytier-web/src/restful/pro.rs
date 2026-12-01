@@ -146,6 +146,7 @@ mod tests {
     struct SlowOverviewClient {
         calls: Arc<std::sync::atomic::AtomicUsize>,
         blocked: Arc<std::sync::atomic::AtomicBool>,
+        addressed_instance: uuid::Uuid,
     }
 
     #[async_trait::async_trait]
@@ -171,10 +172,17 @@ mod tests {
                             .inst_ids
                             .into_iter()
                             .map(|id| {
+                                let id: uuid::Uuid = id.into();
                                 (
-                                    Into::<uuid::Uuid>::into(id).to_string(),
+                                    id.to_string(),
                                     easytier::proto::api::manage::NetworkInstanceRunningInfo {
                                         running: true,
+                                        my_node_info: (id == self.addressed_instance).then(|| {
+                                            easytier::proto::api::manage::MyNodeInfo {
+                                                virtual_ipv4: Some("10.42.0.1/24".parse().unwrap()),
+                                                ..Default::default()
+                                            }
+                                        }),
                                         ..Default::default()
                                     },
                                 )
@@ -266,19 +274,8 @@ mod tests {
         let user = db.auto_create_user("overview-test").await.unwrap();
         let other = db.auto_create_user("overview-other").await.unwrap();
         let machine = uuid::Uuid::new_v4();
-        let instance = uuid::Uuid::new_v4();
-        db.insert_or_update_user_network_config(
-            (user.id, machine),
-            instance,
-            NetworkConfig {
-                instance_id: Some(instance.to_string()),
-                virtual_ipv4: Some("10.42.0.1".into()),
-                ..Default::default()
-            },
-            ConfigSource::User,
-        )
-        .await
-        .unwrap();
+        let placeholder = uuid::Uuid::from_u128(1);
+        let instance = uuid::Uuid::from_u128(2);
         let mut mgr = crate::client_manager::ClientManager::new(
             db.clone(),
             None,
@@ -299,6 +296,7 @@ mod tests {
             WebClientServiceServer::new(SlowOverviewClient {
                 calls: calls.clone(),
                 blocked: blocked.clone(),
+                addressed_instance: instance,
             }),
             "",
         );
@@ -313,7 +311,7 @@ mod tests {
                 user_token: "overview-test".into(),
                 hostname: "slow-device".into(),
                 report_time: chrono::Local::now().to_rfc3339(),
-                running_network_instances: vec![instance.into()],
+                running_network_instances: vec![placeholder.into(), instance.into()],
                 ..Default::default()
             },
         )
@@ -368,6 +366,9 @@ mod tests {
                 if !rows[0].stats_stale {
                     assert!(rows[0].stats_updated_at.is_some());
                     assert!(rows[0].running);
+                    assert!(rows[0].instance_id.is_none());
+                    assert_eq!(rows[0].virtual_ipv4, "10.42.0.1");
+                    assert_eq!(rows[0].network_length, 24);
                     break;
                 }
                 tokio::time::sleep(Duration::from_millis(50)).await;
@@ -375,7 +376,37 @@ mod tests {
         })
         .await
         .unwrap();
+        db.insert_or_update_user_network_config(
+            (user.id, machine),
+            instance,
+            NetworkConfig {
+                instance_id: Some(instance.to_string()),
+                virtual_ipv4: Some("10.42.0.1".into()),
+                ..Default::default()
+            },
+            ConfigSource::User,
+        )
+        .await
+        .unwrap();
+        db.insert_or_update_user_network_config(
+            (user.id, machine),
+            placeholder,
+            NetworkConfig {
+                dhcp: Some(true),
+                ..Default::default()
+            },
+            ConfigSource::User,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            ProApi::build_overview(&mgr, user.id).await.unwrap()[0].instance_id,
+            Some(instance.to_string())
+        );
         // A local stop must be visible immediately, even before the next heartbeat.
+        db.update_network_config_state((user.id, machine), placeholder, true)
+            .await
+            .unwrap();
         db.update_network_config_state((user.id, machine), instance, true)
             .await
             .unwrap();
@@ -772,7 +803,8 @@ impl ProApi {
         .await
         .map_err(Self::err_internal)?;
 
-        let mut cfg_map = std::collections::HashMap::<String, (String, NetworkConfig, bool)>::new();
+        let mut cfg_map =
+            std::collections::HashMap::<String, Vec<(String, NetworkConfig, bool)>>::new();
         for r in cfg_rows {
             let dev_id: String = r.get(0);
             let inst_id: String = r.get(1);
@@ -781,7 +813,8 @@ impl ProApi {
             if let Ok(cfg) = serde_json::from_str::<NetworkConfig>(&cfg_str) {
                 cfg_map
                     .entry(dev_id)
-                    .or_insert((inst_id, cfg, disabled == 0));
+                    .or_default()
+                    .push((inst_id, cfg, disabled == 0));
             }
         }
 
@@ -798,6 +831,27 @@ impl ProApi {
                 let dev_uuid_proto = session.machine_id?;
                 let dev_uuid: uuid::Uuid = dev_uuid_proto.into();
                 let dev_id = dev_uuid.to_string();
+                let live_session = client_mgr.get_session_by_machine_id(user_id, &dev_uuid)?;
+                let snapshot = live_session.overview_snapshot();
+                let running_ids = session
+                    .running_network_instances
+                    .iter()
+                    .map(|id| Into::<uuid::Uuid>::into(*id).to_string())
+                    .collect::<std::collections::BTreeSet<_>>();
+                let has_running_address = |id: &str| {
+                    running_ids.contains(id)
+                        && snapshot
+                            .instances
+                            .get(id)
+                            .is_some_and(|s| s.running && s.virtual_ipv4.is_some())
+                };
+                let selected_config = cfg_map.get(&dev_id).and_then(|configs| {
+                    configs.iter().min_by_key(|(id, cfg, enabled)| {
+                        let has_address = has_running_address(id)
+                            || cfg.virtual_ipv4.as_ref().is_some_and(|ip| !ip.is_empty());
+                        (!enabled, !running_ids.contains(id), !has_address)
+                    })
+                });
 
                 let (alias, tags) = meta_map.get(&dev_id).cloned().unwrap_or_default();
                 let (
@@ -808,7 +862,7 @@ impl ProApi {
                     relay_peer_whitelist,
                     proxy_cidrs,
                     enabled,
-                ) = if let Some((iid, cfg, is_enabled)) = cfg_map.get(&dev_id) {
+                ) = if let Some((iid, cfg, is_enabled)) = selected_config {
                     (
                         Some(iid.clone()),
                         cfg.virtual_ipv4.clone().unwrap_or_default(),
@@ -822,17 +876,15 @@ impl ProApi {
                     (None, String::new(), 16, false, vec![], vec![], false)
                 };
 
-                let running_ids = session
-                    .running_network_instances
-                    .iter()
-                    .map(|id| Into::<uuid::Uuid>::into(*id).to_string())
-                    .collect::<std::collections::BTreeSet<_>>();
-                let selected_id = inst_id.as_ref().or_else(|| running_ids.first());
+                let selected_id = inst_id.as_ref().or_else(|| {
+                    running_ids
+                        .iter()
+                        .find(|id| has_running_address(id))
+                        .or_else(|| running_ids.first())
+                });
                 // Running membership follows the latest heartbeat, never an old cached RPC.
                 let mut is_running = selected_id.is_some_and(|id| running_ids.contains(id))
                     && (inst_id.is_none() || enabled);
-                let live_session = client_mgr.get_session_by_machine_id(user_id, &dev_uuid)?;
-                let snapshot = live_session.overview_snapshot();
                 let stats = selected_id
                     .filter(|id| running_ids.contains(*id))
                     .and_then(|id| snapshot.instances.get(id));
@@ -842,6 +894,12 @@ impl ProApi {
                 }
                 let stats_updated_at = stats.and(snapshot.updated_at.clone());
                 let stats = stats.cloned().unwrap_or_default();
+                let (virtual_ipv4, network_length) = stats
+                    .virtual_ipv4
+                    .filter(|_| is_running && (!stats_stale || virtual_ipv4.is_empty()))
+                    .map_or((virtual_ipv4, network_length), |(addr, prefix)| {
+                        (addr.to_string(), prefix as i32)
+                    });
 
                 let fallback_ip = Self::extract_clean_ip(&client_url.to_string());
                 let real_ip = Self::select_best_public_ip(&stats.public_ips, &fallback_ip);
