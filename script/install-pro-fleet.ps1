@@ -85,10 +85,12 @@ if ($nodes.Count -eq 0) { throw 'The inventory is empty.' }
 foreach ($node in $nodes) {
     $hostName = Get-Cell $node Host
     if ($hostName -notmatch '^[A-Za-z0-9][A-Za-z0-9._-]*$') { throw "Invalid SSH Host/alias: $hostName" }
-    foreach ($field in @('User', 'Service', 'HostKeyAlias')) {
+    foreach ($field in @('User', 'Service')) {
         $value = Get-Cell $node $field
         if ($value -and $value -notmatch '^[A-Za-z0-9_.@-]+$') { throw "Invalid $field for $hostName" }
     }
+    $keyAlias = Get-Cell $node HostKeyAlias
+    if ($keyAlias -and $keyAlias -notmatch '^[A-Za-z0-9_.@:\[\]-]+$') { throw "Invalid HostKeyAlias for $hostName" }
     $portText = Get-Cell $node Port
     if ($portText -and ($portText -notmatch '^\d{1,5}$' -or [int]$portText -lt 1 -or [int]$portText -gt 65535)) { throw "Invalid Port for $hostName" }
     $jump = Get-Cell $node ProxyJump

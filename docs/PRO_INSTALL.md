@@ -52,7 +52,7 @@ CSV 字段：
 | `HostName` | 新节点向控制台报告的名称；已有节点不改变 |
 | `WebUrl` | 该新节点专用控制台地址；留空使用全局 `-WebUrl` |
 | `ProxyJump` | 可选 SSH 跳板，如 `admin@jump.example.com:22` |
-| `HostKeyAlias` | 可选的现有 known_hosts 主机标识 |
+| `HostKeyAlias` | 可选的现有 known_hosts 主机标识；非默认端口可用 `[host]:318` 等形式 |
 
 执行机需要 OpenSSH 的 `ssh`、`scp`，无需在各节点安装编译工具。
 使用 SSH 密钥认证；非 root 用户需要可用的 `sudo -n`。首次连接新主机应先手动 SSH，
