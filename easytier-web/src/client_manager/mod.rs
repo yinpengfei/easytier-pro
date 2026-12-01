@@ -1,3 +1,4 @@
+pub mod overview_cache;
 pub mod session;
 pub mod storage;
 
@@ -75,6 +76,7 @@ impl ClientManager {
         let client_sessions = Arc::new(DashMap::new());
         let sessions: Arc<DashMap<url::Url, Arc<Session>>> = client_sessions.clone();
         let mut tasks = JoinSet::new();
+        tasks.spawn(overview_cache::run(client_sessions.clone()));
         tasks.spawn(async move {
             loop {
                 tokio::time::sleep(std::time::Duration::from_secs(15)).await;
@@ -221,7 +223,9 @@ impl ClientManager {
                     || (ipv4.octets()[0] == 100 && (ipv4.octets()[1] & 0xC0) == 64)
             }
             std::net::IpAddr::V6(ipv6) => {
-                ipv6.is_loopback() || ipv6.is_unspecified() || (ipv6.segments()[0] & 0xfe00) == 0xfc00
+                ipv6.is_loopback()
+                    || ipv6.is_unspecified()
+                    || (ipv6.segments()[0] & 0xfe00) == 0xfc00
             }
         }
     }

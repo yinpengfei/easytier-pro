@@ -129,6 +129,8 @@ pub struct ProMachineOverview {
     pub tx_bytes: u64,
     pub peer_count: usize,
     pub last_online: String,
+    pub stats_updated_at: Option<String>,
+    pub stats_stale: bool,
 }
 
 pub struct ProApi;
@@ -139,6 +141,246 @@ mod tests {
     use axum::{body::Body, extract::FromRequest, http::Request};
     use easytier::{common::config::ConfigSource, rpc_service::remote_client::Storage};
     use std::sync::Arc;
+
+    #[derive(Clone)]
+    struct SlowOverviewClient {
+        calls: Arc<std::sync::atomic::AtomicUsize>,
+        blocked: Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    #[async_trait::async_trait]
+    impl easytier::proto::api::manage::WebClientService for SlowOverviewClient {
+        type Controller = easytier::proto::rpc_types::controller::BaseController;
+
+        async fn collect_network_info(
+            &self,
+            _: Self::Controller,
+            req: easytier::proto::api::manage::CollectNetworkInfoRequest,
+        ) -> easytier::proto::rpc_types::error::Result<
+            easytier::proto::api::manage::CollectNetworkInfoResponse,
+        > {
+            self.calls
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if self.blocked.load(std::sync::atomic::Ordering::Relaxed) {
+                return std::future::pending().await;
+            }
+            Ok(easytier::proto::api::manage::CollectNetworkInfoResponse {
+                info: Some(
+                    easytier::proto::api::manage::NetworkInstanceRunningInfoMap {
+                        map: req
+                            .inst_ids
+                            .into_iter()
+                            .map(|id| {
+                                (
+                                    Into::<uuid::Uuid>::into(id).to_string(),
+                                    easytier::proto::api::manage::NetworkInstanceRunningInfo {
+                                        running: true,
+                                        ..Default::default()
+                                    },
+                                )
+                            })
+                            .collect(),
+                    },
+                ),
+            })
+        }
+        async fn validate_config(
+            &self,
+            _: Self::Controller,
+            _: easytier::proto::api::manage::ValidateConfigRequest,
+        ) -> easytier::proto::rpc_types::error::Result<
+            easytier::proto::api::manage::ValidateConfigResponse,
+        > {
+            Ok(Default::default())
+        }
+        async fn run_network_instance(
+            &self,
+            _: Self::Controller,
+            _: easytier::proto::api::manage::RunNetworkInstanceRequest,
+        ) -> easytier::proto::rpc_types::error::Result<
+            easytier::proto::api::manage::RunNetworkInstanceResponse,
+        > {
+            Ok(Default::default())
+        }
+        async fn retain_network_instance(
+            &self,
+            _: Self::Controller,
+            _: easytier::proto::api::manage::RetainNetworkInstanceRequest,
+        ) -> easytier::proto::rpc_types::error::Result<
+            easytier::proto::api::manage::RetainNetworkInstanceResponse,
+        > {
+            Ok(Default::default())
+        }
+        async fn list_network_instance(
+            &self,
+            _: Self::Controller,
+            _: easytier::proto::api::manage::ListNetworkInstanceRequest,
+        ) -> easytier::proto::rpc_types::error::Result<
+            easytier::proto::api::manage::ListNetworkInstanceResponse,
+        > {
+            Ok(Default::default())
+        }
+        async fn delete_network_instance(
+            &self,
+            _: Self::Controller,
+            _: easytier::proto::api::manage::DeleteNetworkInstanceRequest,
+        ) -> easytier::proto::rpc_types::error::Result<
+            easytier::proto::api::manage::DeleteNetworkInstanceResponse,
+        > {
+            Ok(Default::default())
+        }
+        async fn get_network_instance_config(
+            &self,
+            _: Self::Controller,
+            _: easytier::proto::api::manage::GetNetworkInstanceConfigRequest,
+        ) -> easytier::proto::rpc_types::error::Result<
+            easytier::proto::api::manage::GetNetworkInstanceConfigResponse,
+        > {
+            Ok(Default::default())
+        }
+        async fn list_network_instance_meta(
+            &self,
+            _: Self::Controller,
+            _: easytier::proto::api::manage::ListNetworkInstanceMetaRequest,
+        ) -> easytier::proto::rpc_types::error::Result<
+            easytier::proto::api::manage::ListNetworkInstanceMetaResponse,
+        > {
+            Ok(Default::default())
+        }
+    }
+
+    #[tokio::test]
+    async fn pro_overview_does_not_wait_for_slow_devices_or_share_users() {
+        use easytier::proto::{
+            api::manage::WebClientServiceServer,
+            rpc_impl::bidirect::BidirectRpcManager,
+            rpc_types::controller::BaseController,
+            web::{HeartbeatRequest, WebServerService, WebServerServiceClientFactory},
+        };
+        use easytier::tunnel::{
+            TunnelConnector,
+            ring::{RingTunnelConnector, RingTunnelListener},
+        };
+        use std::time::Duration;
+        let db = crate::db::Db::memory_db().await;
+        let user = db.auto_create_user("overview-test").await.unwrap();
+        let other = db.auto_create_user("overview-other").await.unwrap();
+        let machine = uuid::Uuid::new_v4();
+        let instance = uuid::Uuid::new_v4();
+        db.insert_or_update_user_network_config(
+            (user.id, machine),
+            instance,
+            NetworkConfig {
+                instance_id: Some(instance.to_string()),
+                virtual_ipv4: Some("10.42.0.1".into()),
+                ..Default::default()
+            },
+            ConfigSource::User,
+        )
+        .await
+        .unwrap();
+        let mut mgr = crate::client_manager::ClientManager::new(
+            db.clone(),
+            None,
+            Arc::new(crate::FeatureFlags::default()),
+            Arc::new(crate::webhook::WebhookConfig::new(
+                None, None, None, None, None,
+            )),
+        );
+        let url: url::Url = format!("ring://{}", uuid::Uuid::new_v4()).parse().unwrap();
+        mgr.add_listener(RingTunnelListener::new(url.clone()))
+            .await
+            .unwrap();
+        let mgr = Arc::new(mgr);
+        let client = BidirectRpcManager::new();
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let blocked = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        client.rpc_server().registry().register(
+            WebClientServiceServer::new(SlowOverviewClient {
+                calls: calls.clone(),
+                blocked: blocked.clone(),
+            }),
+            "",
+        );
+        client.run_with_tunnel(RingTunnelConnector::new(url).connect().await.unwrap());
+        let rpc = client
+            .rpc_client()
+            .scoped_client::<WebServerServiceClientFactory<BaseController>>(1, 1, "".into());
+        rpc.heartbeat(
+            BaseController::default(),
+            HeartbeatRequest {
+                machine_id: Some(machine.into()),
+                user_token: "overview-test".into(),
+                hostname: "slow-device".into(),
+                report_time: chrono::Local::now().to_rfc3339(),
+                running_network_instances: vec![instance.into()],
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let cold = tokio::time::timeout(
+            Duration::from_millis(500),
+            ProApi::build_overview(&mgr, user.id),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(cold.len(), 1);
+        assert!(cold[0].running);
+        assert!(cold[0].stats_stale);
+        assert!(cold[0].stats_updated_at.is_none());
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while calls.load(std::sync::atomic::Ordering::Relaxed) == 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let started = std::time::Instant::now();
+        let mut requests = tokio::task::JoinSet::new();
+        for _ in 0..20 {
+            let mgr = mgr.clone();
+            requests.spawn(async move { ProApi::build_overview(&mgr, user.id).await.unwrap() });
+        }
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while let Some(result) = requests.join_next().await {
+                assert_eq!(result.unwrap().len(), 1);
+            }
+        })
+        .await
+        .unwrap();
+        println!(
+            "20 concurrent overview reads with a blocked device RPC: {:?}",
+            started.elapsed()
+        );
+        assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 1);
+        assert!(
+            ProApi::build_overview(&mgr, other.id)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        blocked.store(false, std::sync::atomic::Ordering::Relaxed);
+        tokio::time::timeout(Duration::from_secs(7), async {
+            loop {
+                let rows = ProApi::build_overview(&mgr, user.id).await.unwrap();
+                if !rows[0].stats_stale {
+                    assert!(rows[0].stats_updated_at.is_some());
+                    assert!(rows[0].running);
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .unwrap();
+        // A local stop must be visible immediately, even before the next heartbeat.
+        db.update_network_config_state((user.id, machine), instance, true)
+            .await
+            .unwrap();
+        assert!(!ProApi::build_overview(&mgr, user.id).await.unwrap()[0].running);
+    }
 
     #[tokio::test]
     async fn pro_policy_toggle_accepts_partial_json() {
@@ -310,6 +552,13 @@ impl ProApi {
         State(client_mgr): AppState,
     ) -> Result<Json<Vec<ProMachineOverview>>, HttpHandleError> {
         let user_id = Self::get_user_id(&auth_session)?;
+        Self::build_overview(&client_mgr, user_id).await.map(Json)
+    }
+
+    async fn build_overview(
+        client_mgr: &AppStateInner,
+        user_id: i32,
+    ) -> Result<Vec<ProMachineOverview>, HttpHandleError> {
         let pool = client_mgr.db().inner();
 
         // Load metadata map
@@ -331,7 +580,7 @@ impl ProApi {
 
         // Load saved configs map by device_id
         let cfg_rows = sqlx::query(
-            "SELECT device_id, network_instance_id, network_config, disabled FROM user_running_network_configs WHERE user_id = ?",
+            "SELECT device_id, network_instance_id, network_config, disabled FROM user_running_network_configs WHERE user_id = ? ORDER BY disabled ASC, network_instance_id ASC",
         )
         .bind(user_id)
         .fetch_all(&pool)
@@ -352,6 +601,8 @@ impl ProApi {
         }
 
         let client_urls = client_mgr.list_machine_by_user_id(user_id).await;
+        let meta_map = std::sync::Arc::new(meta_map);
+        let cfg_map = std::sync::Arc::new(cfg_map);
         let mut set = tokio::task::JoinSet::new();
         for client_url in client_urls {
             let client_mgr = client_mgr.clone();
@@ -386,47 +637,29 @@ impl ProApi {
                     (None, String::new(), 16, false, vec![], vec![], false)
                 };
 
-                let mut nat_type = String::new();
-                let mut rx_bytes: u64 = 0;
-                let mut tx_bytes: u64 = 0;
-                let mut peer_count: usize = 0;
-                let mut is_running = enabled && !session.running_network_instances.is_empty();
-                let mut stun_public_ips = Vec::new();
-
-                if let Ok(resp) = client_mgr
-                    .handle_collect_network_info((user_id, dev_uuid), None)
-                    .await
-                {
-                    if let Some(info_map) = resp.info {
-                        if let Some((_, inst_info)) = info_map.map.into_iter().next() {
-                            is_running = inst_info.running;
-                            if let Some(node) = inst_info.my_node_info {
-                                if let Some(stun) = node.stun_info {
-                                    nat_type = format!(
-                                        "{:?}",
-                                        easytier::proto::common::NatType::try_from(
-                                            stun.udp_nat_type
-                                        )
-                                        .unwrap_or_default()
-                                    );
-                                    stun_public_ips = stun.public_ip;
-                                }
-                            }
-                            peer_count = inst_info.peers.len();
-                            for p in &inst_info.peers {
-                                for c in &p.conns {
-                                    if let Some(s) = &c.stats {
-                                        rx_bytes = rx_bytes.saturating_add(s.rx_bytes);
-                                        tx_bytes = tx_bytes.saturating_add(s.tx_bytes);
-                                    }
-                                }
-                            }
-                        }
-                    }
+                let running_ids = session
+                    .running_network_instances
+                    .iter()
+                    .map(|id| Into::<uuid::Uuid>::into(*id).to_string())
+                    .collect::<std::collections::BTreeSet<_>>();
+                let selected_id = inst_id.as_ref().or_else(|| running_ids.first());
+                // Running membership follows the latest heartbeat, never an old cached RPC.
+                let mut is_running = selected_id.is_some_and(|id| running_ids.contains(id))
+                    && (inst_id.is_none() || enabled);
+                let live_session = client_mgr.get_session_by_machine_id(user_id, &dev_uuid)?;
+                let snapshot = live_session.overview_snapshot();
+                let stats = selected_id
+                    .filter(|id| running_ids.contains(*id))
+                    .and_then(|id| snapshot.instances.get(id));
+                let stats_stale = snapshot.is_stale() || stats.is_none();
+                if !stats_stale {
+                    is_running &= stats.is_some_and(|stats| stats.running);
                 }
+                let stats_updated_at = stats.and(snapshot.updated_at.clone());
+                let stats = stats.cloned().unwrap_or_default();
 
                 let fallback_ip = Self::extract_clean_ip(&client_url.to_string());
-                let real_ip = Self::select_best_public_ip(&stun_public_ips, &fallback_ip);
+                let real_ip = Self::select_best_public_ip(&stats.public_ips, &fallback_ip);
                 let location = client_mgr
                     .lookup_ip_str_location(&real_ip)
                     .or_else(|| client_mgr.lookup_ip_str_location(&fallback_ip));
@@ -447,11 +680,13 @@ impl ProApi {
                     disable_relay_data,
                     relay_peer_whitelist,
                     proxy_cidrs,
-                    nat_type,
-                    rx_bytes,
-                    tx_bytes,
-                    peer_count,
+                    nat_type: stats.nat_type,
+                    rx_bytes: stats.rx_bytes,
+                    tx_bytes: stats.tx_bytes,
+                    peer_count: stats.peer_count,
                     last_online: session.report_time,
+                    stats_updated_at,
+                    stats_stale,
                 })
             });
         }
@@ -463,7 +698,8 @@ impl ProApi {
             }
         }
 
-        Ok(Json(out))
+        out.sort_by(|a, b| a.device_id.cmp(&b.device_id));
+        Ok(out)
     }
 
     async fn handle_update_metadata(

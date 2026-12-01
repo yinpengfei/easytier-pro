@@ -80,6 +80,8 @@ export interface ProMachineOverview {
     tx_bytes: number;
     peer_count: number;
     last_online: string;
+    stats_updated_at: string | null;
+    stats_stale: boolean;
 }
 
 export interface ProRoutePolicy {

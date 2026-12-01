@@ -474,6 +474,8 @@ impl WebServerService for SessionRpcService {
 pub struct Session {
     rpc_mgr: BidirectRpcManager,
 
+    pub(super) overview: super::overview_cache::OverviewCache,
+
     data: SharedSessionData,
 
     run_network_on_start_task: Option<AbortOnDropHandle<()>>,
@@ -509,6 +511,7 @@ impl Session {
 
         Session {
             rpc_mgr,
+            overview: Default::default(),
             data,
             run_network_on_start_task: None,
         }
@@ -963,6 +966,10 @@ impl Session {
 
     pub async fn get_heartbeat_req(&self) -> Option<HeartbeatRequest> {
         self.data.read().await.req()
+    }
+
+    pub fn overview_snapshot(&self) -> super::overview_cache::OverviewSnapshot {
+        self.overview.read()
     }
 }
 

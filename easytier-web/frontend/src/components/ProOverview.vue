@@ -269,6 +269,12 @@ const submitJoin = async () => {
                             :value="data.running ? '运行中' : '停止'"
                             :severity="data.running ? 'success' : 'secondary'"
                         />
+                        <Tag
+                            v-if="data.running && data.stats_stale"
+                            :value="data.stats_updated_at ? '状态已过期' : '状态采集中'"
+                            severity="warn"
+                            :title="data.stats_updated_at ? `最后更新：${data.stats_updated_at}` : '等待后台更新设备状态'"
+                        />
                     </div>
                 </template>
             </Column>
@@ -307,13 +313,17 @@ const submitJoin = async () => {
             <Column header="流量 (RX / TX)" style="min-width: 9rem">
                 <template #body="{ data }">
                     <div class="font-mono text-xs">
-                        <div>↓ {{ formatBytes(data.rx_bytes) }}</div>
-                        <div>↑ {{ formatBytes(data.tx_bytes) }}</div>
+                        <div>↓ {{ data.stats_stale && !data.stats_updated_at ? '—' : formatBytes(data.rx_bytes) }}</div>
+                        <div>↑ {{ data.stats_stale && !data.stats_updated_at ? '—' : formatBytes(data.tx_bytes) }}</div>
                     </div>
                 </template>
             </Column>
 
-            <Column field="peer_count" header="节点" sortable style="min-width: 4.5rem" />
+            <Column field="peer_count" header="节点" sortable style="min-width: 4.5rem">
+                <template #body="{ data }">
+                    {{ data.stats_stale && !data.stats_updated_at ? '—' : data.peer_count }}
+                </template>
+            </Column>
 
             <Column header="操作" style="min-width: 9rem">
                 <template #body="{ data }">
