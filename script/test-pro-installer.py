@@ -137,11 +137,13 @@ esac
         self.assertFalse(self.active.exists())
         self.assertEqual(self.events.read_text(), '')
 
-    def test_repeated_install_retains_service_and_configuration(self):
+    def test_repeated_identical_install_does_not_restart_or_duplicate_backup(self):
         for _ in range(2):
             result = self.run_installer()
             self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(len(list((self.root / 'state' / 'backups').glob('*/install.txt'))), 2)
+        self.assertEqual(len(list((self.root / 'state' / 'backups').glob('*/install.txt'))), 1)
+        self.assertEqual(self.events.read_text(), 'stop\nstart\n')
+        self.assertIn('no restart', result.stdout)
         self.assert_preserved_config()
 
 

@@ -234,6 +234,18 @@ for name in easytier-core easytier-cli; do
     "$WORK/unpacked/$name" --version > "$WORK/$name.version" 2>&1 || die "Package cannot execute on this host: $name"
 done
 
+# Re-running the same update must not interrupt an already matching installation.
+unchanged=1
+for name in easytier-core easytier-cli; do
+    if [ ! -f "$BIN_DIR/$name" ] || [ "$(sha256sum "$BIN_DIR/$name" | awk '{print $1}')" != "$(sha256sum "$WORK/unpacked/$name" | awk '{print $1}')" ]; then
+        unchanged=0
+    fi
+done
+if [ "$unchanged" -eq 1 ]; then
+    say "OK: core/CLI already match this package; service state unchanged, no restart."
+    exit 0
+fi
+
 BACKUP=$STATE_DIR/backups/$(date -u +%Y%m%dT%H%M%SZ)-$$
 mkdir -p "$BACKUP" "$BIN_DIR"
 for name in easytier-core easytier-cli; do

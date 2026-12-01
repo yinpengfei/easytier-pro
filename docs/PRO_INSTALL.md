@@ -88,6 +88,7 @@ sudo sh install-pro.sh --package-dir ./packages
 可以用 `--service easytier@default` 选择已有服务，或用 `--bin-dir /opt/easytier` 指定程序目录。
 已有服务处于停止状态时保持停止；若服务状态与实际存活进程矛盾，脚本会拒绝升级，
 应先修正服务管理器/PID 文件，避免启动重复进程。
+核心和 CLI 都与目标包一致时，重复执行会跳过替换和重启，保留当前服务状态。
 
 ## 备份、健康检查与回滚
 
