@@ -9,6 +9,7 @@
 | 找到模块与 API 入口 | [架构说明](ARCHITECTURE.md) |
 | 提交 Issue / PR | [贡献指南](../CONTRIBUTING.md) |
 | 选择维护任务 | [路线图](ROADMAP.md) |
+| 评审中继主备设计 | [主备切换方案（草案，尚未实现）](RELAY_FAILOVER_PLAN.md) |
 | 排查停止、下发及连通问题 | [故障排查](TROUBLESHOOTING.md) |
 | 维护者构建和发布版本 | [维护手册](MAINTENANCE.md) |
 | 查历史测试证据及限制 | [验证记录](PRO_VERIFICATION.md) |
