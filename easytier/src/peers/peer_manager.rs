@@ -68,6 +68,7 @@ use super::{
     peer_ospf_route::PeerRoute,
     peer_rpc::PeerRpcManager,
     peer_task::ExternalTaskSignal,
+    relay_failover::{self, Decision},
     relay_peer_map::RelayPeerMap,
     route_trait::{ArcRoute, Route},
 };
@@ -1008,7 +1009,30 @@ impl PeerManager {
                 let to_peer_id = hdr.to_peer_id.get();
                 let packet_type = hdr.packet_type;
                 let is_encrypted = hdr.is_encrypted();
+                if packet_type == PacketType::RelayPathProbe as u8 {
+                    relay_failover::receive_probe(&peers, &ret).await;
+                    continue;
+                }
                 if to_peer_id != my_peer_id {
+                    if hdr.is_strict_relay() {
+                        if is_relay_data_packet
+                            && hdr.forward_counter == 1
+                            && relay_failover::can_forward_strict(
+                                &peers,
+                                &ret,
+                                from_peer_id,
+                                to_peer_id,
+                            )
+                            .await
+                        {
+                            ret.mut_peer_manager_header().unwrap().forward_counter = 2;
+                            if peers.send_msg_directly(ret, to_peer_id).await.is_ok() {
+                                forward_data_tx_bytes.add(buf_len as u64);
+                                forward_data_tx_packets.inc();
+                            }
+                        }
+                        continue;
+                    }
                     if disable_relay_data && is_relay_data_packet {
                         tracing::debug!(
                             ?from_peer_id,
@@ -1553,7 +1577,7 @@ impl PeerManager {
         foreign_network_client: &Arc<ForeignNetworkClient>,
         relay_peer_map: &Arc<RelayPeerMap>,
         direct_tx_metrics: Option<&Arc<TrafficMetricRecorder>>,
-        msg: ZCPacket,
+        mut msg: ZCPacket,
         dst_peer_id: PeerId,
     ) -> Result<(), Error> {
         let hdr = msg.peer_manager_header().unwrap();
@@ -1573,6 +1597,9 @@ impl PeerManager {
                     peers.global_ctx().get_ipv4().map(|x| x.address()),
                 ) {
                     for rp in route_policies.iter() {
+                        if from_peer_id != peers.my_peer_id() && rp.relay_failover.is_some() {
+                            continue;
+                        }
                         let is_path_relay = rp
                             .via
                             .iter()
@@ -1590,6 +1617,48 @@ impl PeerManager {
         }
 
         let send_result = if let Some(rp) = custom_mode {
+            if rp.relay_failover.is_some() {
+                let key = rp.failover_endpoints().ok_or_else(|| {
+                    Error::RouteError(Some("invalid relay failover policy".into()))
+                })?;
+                let result = match peers.failover.select(&key, peers, dst_peer_id) {
+                    Decision::Relay(relay) => {
+                        let hdr = msg.mut_peer_manager_header().unwrap();
+                        hdr.set_strict_relay();
+                        hdr.forward_counter = 1;
+                        if relay_peer_map.is_secure_mode_enabled() {
+                            let session =
+                                relay_peer_map.ensure_session(dst_peer_id, policy).await?;
+                            session.encrypt_payload(from_peer_id, dst_peer_id, &mut msg)?;
+                        }
+                        let result = peers.send_msg_directly(msg, relay).await;
+                        if result.is_err() {
+                            peers.failover.send_failed(&key, relay);
+                        }
+                        result
+                    }
+                    Decision::Unavailable if rp.fallback => {
+                        Self::send_msg_default(
+                            peers,
+                            foreign_network_client,
+                            relay_peer_map,
+                            msg,
+                            dst_peer_id,
+                            policy,
+                        )
+                        .await
+                    }
+                    decision => Err(Error::RouteError(Some(format!(
+                        "relay failover: {decision:?}"
+                    )))),
+                };
+                if result.is_ok()
+                    && let Some(metrics) = direct_tx_metrics
+                {
+                    metrics.record_tx(dst_peer_id, packet_type, msg_len).await;
+                }
+                return result;
+            }
             match rp.mode {
                 crate::common::config::RoutePolicyMode::PreferPath => {
                     // Each Pro relay advances one position in the ordered path.
@@ -1615,8 +1684,12 @@ impl PeerManager {
                                     && via_id != dst_peer_id
                                     && peers.has_peer(via_id)
                                 {
-                                    let loss = peers.get_peer_min_loss_rate(via_id).await.unwrap_or(0.0);
-                                    if rp.max_loss_pct <= 0.0 || (loss * 100.0) <= rp.max_loss_pct || !peers.has_peer(dst_peer_id) {
+                                    let loss =
+                                        peers.get_peer_min_loss_rate(via_id).await.unwrap_or(0.0);
+                                    if rp.max_loss_pct <= 0.0
+                                        || (loss * 100.0) <= rp.max_loss_pct
+                                        || !peers.has_peer(dst_peer_id)
+                                    {
                                         chosen_via = Some(via_id);
                                     }
                                 }
@@ -2049,6 +2122,10 @@ impl PeerManager {
         self.peer_rpc_mgr.run();
 
         self.start_peer_recv().await;
+        self.tasks
+            .lock()
+            .await
+            .spawn(relay_failover::run(Arc::downgrade(&self.peers)));
         self.run_clean_peer_without_conn_routine().await;
         self.run_relay_session_gc_routine().await;
         self.run_recent_traffic_gc_routine().await;
@@ -2521,6 +2598,143 @@ mod tests {
         }
     }
 
+    #[rstest::rstest]
+    #[case::first_leg(0, false)]
+    #[case::last_leg_secure(1, true)]
+    #[case::silent_whitelist_drop(2, false)]
+    #[tokio::test]
+    async fn pro_relay_failover_survives_a_broken_leg(#[case] fault: u8, #[case] secure: bool) {
+        use crate::common::PeerId;
+        use crate::common::config::{RoutePolicyConfig, RoutePolicyMode};
+        use std::net::{IpAddr, Ipv4Addr};
+
+        let key: [Ipv4Addr; 4] =
+            ["10.42.0.1", "10.42.0.4", "10.42.0.2", "10.42.0.3"].map(|ip| ip.parse().unwrap());
+        let policy = RoutePolicyConfig {
+            src: key[0].to_string(),
+            dst: key[1].to_string(),
+            mode: RoutePolicyMode::PreferPath,
+            via: vec![],
+            fallback: false,
+            max_loss_pct: 0.0,
+            relay_failover: Some([key[2], key[3]]),
+        };
+        let mut nodes = Vec::new();
+        let mut receive = Vec::new();
+        for ip in [key[0], key[2], key[3], key[1]] {
+            let (send, recv) = create_packet_recv_chan();
+            let ctx = get_mock_global_ctx();
+            ctx.set_ipv4(Some(format!("{ip}/24").parse().unwrap()));
+            ctx.set_route_policies(vec![policy.clone()]);
+            if ip == key[2] || ip == key[3] {
+                ctx.set_relay_peer_whitelist(vec![key[0].to_string(), key[1].to_string()]);
+            }
+            if secure {
+                set_secure_mode_cfg(&ctx, true);
+            }
+            let node = Arc::new(PeerManager::new(RouteAlgoType::Ospf, ctx, send));
+            node.run().await.unwrap();
+            nodes.push(node);
+            receive.push(recv);
+        }
+        let [source, primary, backup, destination] = nodes.try_into().unwrap();
+        for (a, b) in [
+            (&source, &primary),
+            (&source, &backup),
+            (&primary, &destination),
+            (&backup, &destination),
+        ] {
+            connect_peer_manager(a.clone(), b.clone()).await;
+        }
+        wait_route_appear(source.clone(), destination.clone())
+            .await
+            .unwrap();
+        assert!(!source.peers.has_peer(destination.my_peer_id()));
+
+        let mut payload = [0_u8; 29];
+        payload[0] = 0x45;
+        payload[2..4].copy_from_slice(&29_u16.to_be_bytes());
+        payload[8] = 64;
+        payload[9] = 17; // UDP
+        payload[12..16].copy_from_slice(&key[0].octets());
+        payload[16..20].copy_from_slice(&key[1].octets());
+        payload[20..22].copy_from_slice(&9999_u16.to_be_bytes());
+        payload[22..24].copy_from_slice(&9998_u16.to_be_bytes());
+        payload[24..26].copy_from_slice(&9_u16.to_be_bytes());
+        let mut destination_nic = receive.pop().unwrap();
+        let mut seq = 0u8;
+        let mut try_packet = async |expected_relay: PeerId| {
+            let mut attempts = 0;
+            let mut lost = 0;
+            loop {
+                attempts += 1;
+                seq = seq.wrapping_add(1);
+                payload[28] = seq;
+                let _ = source
+                    .send_msg_by_ip(
+                        ZCPacket::new_with_payload(&payload),
+                        IpAddr::V4(key[1]),
+                        false,
+                    )
+                    .await;
+                if let Ok(Some(packet)) =
+                    tokio::time::timeout(Duration::from_millis(100), destination_nic.recv()).await
+                {
+                    assert_eq!(&packet.payload()[..28], &payload[..28]);
+                    if packet.ingress_peer == Some(expected_relay) && packet.payload()[28] == seq {
+                        break (attempts, lost);
+                    }
+                } else {
+                    lost += 1;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(10), try_packet(primary.my_peer_id()))
+            .await
+            .unwrap();
+
+        let started = Instant::now();
+        if fault == 2 {
+            primary
+                .get_global_ctx()
+                .set_relay_peer_whitelist(vec![key[0].to_string()]);
+        } else {
+            let (left, right) = if fault == 1 {
+                (&primary, &destination)
+            } else {
+                (&source, &primary)
+            };
+            let conn = left
+                .peers
+                .list_peer_conns(right.my_peer_id())
+                .await
+                .unwrap()
+                .pop()
+                .unwrap();
+            left.close_peer_conn(right.my_peer_id(), &conn.conn_id.parse().unwrap())
+                .await
+                .unwrap();
+        }
+        let (attempts, lost) =
+            tokio::time::timeout(Duration::from_secs(20), try_packet(backup.my_peer_id()))
+                .await
+                .unwrap();
+        if fault != 0 {
+            assert!(source.peers.has_peer(primary.my_peer_id()));
+        }
+        println!(
+            "relay failover fault={fault} secure={secure}: backup delivered in {:?}, attempts={attempts}, no_reply={lost}",
+            started.elapsed()
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), destination_nic.recv())
+                .await
+                .is_err(),
+            "duplicate delivery"
+        );
+    }
+
     #[tokio::test]
     async fn pro_prefer_path_visits_ordered_relays_and_falls_back() {
         use crate::common::config::{RoutePolicyConfig, RoutePolicyMode};
@@ -2551,6 +2765,7 @@ mod tests {
             via: vec!["10.42.0.2".into(), "10.42.0.3".into()],
             fallback: false,
             max_loss_pct: 15.0,
+            relay_failover: None,
         };
         for node in &nodes {
             node.get_global_ctx()

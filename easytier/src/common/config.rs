@@ -55,6 +55,33 @@ pub struct RoutePolicyConfig {
     pub fallback: bool,
     #[serde(default = "default_route_policy_max_loss_pct")]
     pub max_loss_pct: f32,
+    // Older cores read this as an empty prefer_path rule and honor its fallback.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relay_failover: Option<[std::net::Ipv4Addr; 2]>,
+}
+
+impl RoutePolicyConfig {
+    pub fn failover_endpoints(&self) -> Option<[std::net::Ipv4Addr; 4]> {
+        let [primary, backup] = self.relay_failover?;
+        let addresses = [
+            self.src.parse::<std::net::Ipv4Addr>().ok()?,
+            self.dst.parse().ok()?,
+            primary,
+            backup,
+        ];
+        if self.mode != RoutePolicyMode::PreferPath
+            || !self.via.is_empty()
+            || addresses.iter().enumerate().any(|(i, ip)| {
+                ip.is_unspecified()
+                    || ip.is_multicast()
+                    || ip.is_broadcast()
+                    || addresses[..i].contains(ip)
+            })
+        {
+            return None;
+        }
+        Some(addresses)
+    }
 }
 
 pub fn ipv4_matches_pattern(ip: std::net::Ipv4Addr, pattern: &str) -> bool {

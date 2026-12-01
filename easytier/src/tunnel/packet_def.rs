@@ -88,6 +88,7 @@ pub enum PacketType {
     NoiseHandshakeMsg3 = 15,
     RelayHandshake = 20,
     RelayHandshakeAck = 21,
+    RelayPathProbe = 22,
 
     // used internally,
     DataWithKcpSrcModified = 18,
@@ -101,6 +102,7 @@ bitflags::bitflags! {
         const EXIT_NODE = 0b0000_0100;
         const NO_PROXY = 0b0000_1000;
         const COMPRESSED = 0b0001_0000;
+        const STRICT_RELAY = 0b0010_0000;
         // deprecated flags, can be reused.
         // const KCP_SRC_MODIFIED = 0b0010_0000;
         // const QUIC_SRC_MODIFIED = 0b1000_0000;
@@ -124,6 +126,13 @@ pub struct PeerManagerHeader {
 pub const PEER_MANAGER_HEADER_SIZE: usize = std::mem::size_of::<PeerManagerHeader>();
 
 impl PeerManagerHeader {
+    pub fn is_strict_relay(&self) -> bool {
+        self.flags & PeerManagerHeaderFlags::STRICT_RELAY.bits() != 0
+    }
+
+    pub fn set_strict_relay(&mut self) {
+        self.flags |= PeerManagerHeaderFlags::STRICT_RELAY.bits();
+    }
     pub fn is_encrypted(&self) -> bool {
         PeerManagerHeaderFlags::from_bits(self.flags)
             .unwrap()
@@ -453,6 +462,8 @@ impl ZCPacketType {
 pub struct ZCPacket {
     inner: BytesMut,
     packet_type: ZCPacketType,
+    // Local transport metadata, never serialized into the packet.
+    pub(crate) ingress_peer: Option<u32>,
 }
 
 impl ZCPacket {
@@ -468,6 +479,7 @@ impl ZCPacket {
         Self {
             inner: BytesMut::new(),
             packet_type: ZCPacketType::NIC,
+            ingress_peer: None,
         }
     }
 
@@ -475,6 +487,7 @@ impl ZCPacket {
         Self {
             inner: buf,
             packet_type,
+            ingress_peer: None,
         }
     }
 
@@ -639,6 +652,7 @@ impl ZCPacket {
         hdr.packet_type = packet_type;
         hdr.flags = 0;
         hdr.forward_counter = 1;
+        hdr.reserved = 0;
         hdr.len.set(payload_len as u32);
     }
 

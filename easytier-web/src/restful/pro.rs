@@ -402,6 +402,102 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn pro_relay_failover_sync_preserves_primary_order_in_both_directions() {
+        let db = crate::db::Db::memory_db().await;
+        let user_id = db.auto_create_user("failover-test").await.unwrap().id;
+        let ips = ["10.42.0.1", "10.42.0.4", "10.42.0.2", "10.42.0.3"];
+        let via = ips[2..].iter().map(|ip| ip.to_string()).collect::<Vec<_>>();
+        let mut instances = Vec::new();
+        for ip in ips {
+            let device = uuid::Uuid::new_v4();
+            let instance = uuid::Uuid::new_v4();
+            let cfg = NetworkConfig {
+                instance_id: Some(instance.to_string()),
+                virtual_ipv4: Some(ip.into()),
+                network_name: Some("test-failover".into()),
+                network_secret: Some("test-failover-secret".into()),
+                ..Default::default()
+            };
+            db.insert_or_update_user_network_config(
+                (user_id, device),
+                instance,
+                cfg,
+                ConfigSource::User,
+            )
+            .await
+            .unwrap();
+            db.update_network_config_state((user_id, device), instance, true)
+                .await
+                .unwrap();
+            instances.push((device, instance));
+        }
+        let pool = db.inner();
+        ProApi::validate_failover(&pool, user_id, None, ips[0], ips[1], &via)
+            .await
+            .unwrap();
+        assert!(
+            ProApi::validate_failover(
+                &pool,
+                user_id,
+                None,
+                ips[0],
+                ips[1],
+                &[via[0].clone(), via[0].clone()]
+            )
+            .await
+            .is_err()
+        );
+        let id = sqlx::query("INSERT INTO route_policies (user_id, src, dst, mode, via, fallback, created_at) VALUES (?, ?, ?, 'relay_failover', ?, 0, 'test')")
+            .bind(user_id).bind(ips[0]).bind(ips[1]).bind(serde_json::to_string(&via).unwrap())
+            .execute(&pool).await.unwrap().last_insert_rowid();
+        assert!(
+            ProApi::validate_failover(&pool, user_id, None, ips[1], ips[0], &via)
+                .await
+                .is_err()
+        );
+        ProApi::validate_failover(&pool, user_id, Some(id), ips[0], ips[1], &via)
+            .await
+            .unwrap();
+        let manager = crate::client_manager::ClientManager::new(
+            db,
+            None,
+            Arc::new(crate::FeatureFlags::default()),
+            Arc::new(crate::webhook::WebhookConfig::new(
+                None, None, None, None, None,
+            )),
+        );
+        ProApi::sync_policies_to_devices(&manager, user_id)
+            .await
+            .unwrap();
+        for (index, (device, instance)) in instances.iter().enumerate() {
+            let row = sqlx::query("SELECT network_config, disabled FROM user_running_network_configs WHERE user_id = ? AND device_id = ? AND network_instance_id = ?")
+                .bind(user_id).bind(device.to_string()).bind(instance.to_string()).fetch_one(&pool).await.unwrap();
+            assert!(row.get::<bool, _>(1));
+            let cfg: NetworkConfig = serde_json::from_str(row.get(0)).unwrap();
+            let policies: Vec<RoutePolicyConfig> =
+                serde_json::from_str(cfg.route_policies_json.as_deref().unwrap()).unwrap();
+            assert_eq!(policies.len(), 2);
+            assert_eq!((&*policies[0].src, &*policies[1].src), (ips[0], ips[1]));
+            for policy in policies {
+                let key = policy.failover_endpoints().unwrap();
+                assert_eq!(
+                    key[2..].iter().map(ToString::to_string).collect::<Vec<_>>(),
+                    via
+                );
+                assert!(!policy.fallback);
+            }
+            assert_eq!(
+                cfg.relay_peer_whitelist,
+                if index >= 2 {
+                    vec![ips[0], ips[1]]
+                } else {
+                    vec![]
+                }
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn pro_policy_sync_preserves_stopped_configs_and_distributes_reverse_path() {
         let db = crate::db::Db::memory_db().await;
         let user_id = db.auto_create_user("pro-test").await.unwrap().id;
@@ -473,6 +569,95 @@ mod tests {
 }
 
 impl ProApi {
+    fn failover_relays(src: &str, dst: &str, via: &[String]) -> Option<[std::net::Ipv4Addr; 2]> {
+        let [primary, backup] = via else { return None };
+        let relays = [primary.parse().ok()?, backup.parse().ok()?];
+        RoutePolicyConfig {
+            src: src.into(),
+            dst: dst.into(),
+            mode: RoutePolicyMode::PreferPath,
+            via: vec![],
+            fallback: false,
+            max_loss_pct: 0.0,
+            relay_failover: Some(relays),
+        }
+        .failover_endpoints()?;
+        Some(relays)
+    }
+
+    fn same_failover_network<'a>(
+        configs: impl IntoIterator<Item = &'a NetworkConfig>,
+        addresses: [&str; 4],
+    ) -> bool {
+        let mut members = [None; 4];
+        for cfg in configs {
+            if let Some(index) = addresses
+                .iter()
+                .position(|ip| Some(*ip) == cfg.virtual_ipv4.as_deref())
+            {
+                let (Some(name), Some(secret)) = (&cfg.network_name, &cfg.network_secret) else {
+                    return false;
+                };
+                // An address shared between managed instances is ambiguous.
+                if members[index].replace((name, secret)).is_some() {
+                    return false;
+                }
+            }
+        }
+        members[0].is_some() && members.iter().all(|member| *member == members[0])
+    }
+
+    async fn validate_failover(
+        pool: &sqlx::SqlitePool,
+        user_id: i32,
+        policy_id: Option<i64>,
+        src: &str,
+        dst: &str,
+        via: &[String],
+    ) -> Result<(), HttpHandleError> {
+        let bad = |message| (StatusCode::BAD_REQUEST, other_error(message).into());
+        if Self::failover_relays(src, dst, via).is_none() {
+            return Err(bad(
+                "Relay failover requires four distinct IPv4 addresses: source, destination, primary and backup",
+            ));
+        }
+        let configs = sqlx::query_scalar::<_, String>(
+            "SELECT network_config FROM user_running_network_configs WHERE user_id = ?",
+        )
+        .bind(user_id)
+        .fetch_all(pool)
+        .await
+        .map_err(Self::err_internal)?;
+        let configs = configs
+            .iter()
+            .filter_map(|json| serde_json::from_str::<NetworkConfig>(json).ok())
+            .collect::<Vec<_>>();
+        if !Self::same_failover_network(&configs, [src, dst, &via[0], &via[1]]) {
+            return Err(bad(
+                "Select four unambiguous managed IPv4 addresses in the same EasyTier network",
+            ));
+        }
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM route_policies WHERE user_id = ? AND mode = 'relay_failover'
+             AND id != ? AND ((src = ? AND dst = ?) OR (src = ? AND dst = ?))",
+        )
+        .bind(user_id)
+        .bind(policy_id.unwrap_or(0))
+        .bind(src)
+        .bind(dst)
+        .bind(dst)
+        .bind(src)
+        .fetch_one(pool)
+        .await
+        .map_err(Self::err_internal)?;
+        if count != 0 {
+            return Err(bad(
+                "A relay failover policy already covers this pair of endpoints",
+            ));
+        }
+        Ok(())
+    }
+
     fn get_user_id(auth_session: &AuthSession) -> Result<i32, HttpHandleError> {
         auth_session
             .user
@@ -774,6 +959,20 @@ impl ProApi {
         .await
         .map_err(Self::err_internal)?;
 
+        let configs = cfg_rows
+            .iter()
+            .filter_map(|row| serde_json::from_str::<NetworkConfig>(row.get::<&str, _>(2)).ok())
+            .collect::<Vec<_>>();
+        let failover_groups = policies
+            .iter()
+            .filter(|p| p.enabled && p.mode == "relay_failover")
+            .filter_map(|p| {
+                let relays = Self::failover_relays(&p.src, &p.dst, &p.via)?;
+                Self::same_failover_network(&configs, [&p.src, &p.dst, &p.via[0], &p.via[1]])
+                    .then_some((p.id, relays))
+            })
+            .collect::<std::collections::HashMap<_, _>>();
+
         for r in cfg_rows {
             let dev_id_str: String = r.get(0);
             let inst_id_str: String = r.get(1);
@@ -803,6 +1002,36 @@ impl ProApi {
 
             if let Some(ip) = node_ip {
                 for p in policies.iter().filter(|p| p.enabled) {
+                    if p.mode == "relay_failover" {
+                        let Some(relays) = failover_groups.get(&p.id).copied() else {
+                            continue;
+                        };
+                        let is_relay = relays.contains(&ip);
+                        for (src, dst) in [(&p.src, &p.dst), (&p.dst, &p.src)] {
+                            if is_relay
+                                || ipv4_matches_pattern(ip, src)
+                                || ipv4_matches_pattern(ip, dst)
+                            {
+                                device_policies.push(RoutePolicyConfig {
+                                    src: src.clone(),
+                                    dst: dst.clone(),
+                                    mode: RoutePolicyMode::PreferPath,
+                                    via: vec![],
+                                    fallback: p.fallback,
+                                    max_loss_pct: 0.0,
+                                    relay_failover: Some(relays),
+                                });
+                            }
+                        }
+                        if is_relay && p.protect_relay {
+                            for endpoint in [&p.src, &p.dst] {
+                                if !relay_whitelist.contains(endpoint) {
+                                    relay_whitelist.push(endpoint.clone());
+                                }
+                            }
+                        }
+                        continue;
+                    }
                     let mode = match p.mode.as_str() {
                         "prefer_path" => RoutePolicyMode::PreferPath,
                         "best_quality" => RoutePolicyMode::BestQuality,
@@ -819,6 +1048,7 @@ impl ProApi {
                             via: p.via.clone(),
                             fallback: p.fallback,
                             max_loss_pct: p.max_loss_pct,
+                            relay_failover: None,
                         });
                     }
                     if ipv4_matches_pattern(ip, &p.dst) || is_path_relay {
@@ -831,6 +1061,7 @@ impl ProApi {
                             via: rev_via,
                             fallback: p.fallback,
                             max_loss_pct: p.max_loss_pct,
+                            relay_failover: None,
                         });
                     }
 
@@ -899,6 +1130,17 @@ impl ProApi {
     ) -> Result<Json<RoutePolicyDto>, HttpHandleError> {
         let user_id = Self::get_user_id(&auth_session)?;
         let pool = client_mgr.db().inner();
+        if payload.mode == "relay_failover" {
+            Self::validate_failover(
+                &pool,
+                user_id,
+                None,
+                &payload.src,
+                &payload.dst,
+                &payload.via,
+            )
+            .await?;
+        }
         let via_json = serde_json::to_string(&payload.via).unwrap_or_else(|_| "[]".into());
         let now = chrono::Utc::now().to_rfc3339();
         let res = sqlx::query(
@@ -985,6 +1227,10 @@ impl ProApi {
             .protect_relay
             .map(|b| if b { 1 } else { 0 })
             .unwrap_or(curr_protect);
+        if new_mode == "relay_failover" && new_enabled != 0 {
+            let via = serde_json::from_str::<Vec<String>>(&new_via_str).unwrap_or_default();
+            Self::validate_failover(&pool, user_id, Some(id), &new_src, &new_dst, &via).await?;
+        }
 
         sqlx::query(
             r#"

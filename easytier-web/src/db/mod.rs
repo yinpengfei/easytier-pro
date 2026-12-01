@@ -70,6 +70,9 @@ impl Db {
                 user_id INTEGER PRIMARY KEY,
                 template_json TEXT NOT NULL
             );
+            CREATE UNIQUE INDEX IF NOT EXISTS route_policies_unique_failover_pair
+            ON route_policies (user_id, min(src, dst), max(src, dst))
+            WHERE mode = 'relay_failover';
             "#,
         )
         .execute(db)

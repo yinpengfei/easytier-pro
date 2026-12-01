@@ -33,6 +33,7 @@ const viaText = ref('');
 
 const modeOptions = [
     { label: '指定优先路径 (prefer_path)', value: 'prefer_path' },
+    { label: '中继自动主备', value: 'relay_failover' },
     { label: '最优质量优先 / 放弃直连优先 (best_quality)', value: 'best_quality' },
     { label: '系统默认直连 (default)', value: 'default' },
 ];
@@ -120,10 +121,10 @@ const savePolicy = async () => {
         };
         if (editingId.value) {
             await props.api.update_pro_policy(editingId.value, payload);
-            toast.add({ severity: 'success', summary: '策略已更新并同步下发', life: 2500 });
+            toast.add({ severity: 'success', summary: '策略已保存', life: 2500 });
         } else {
             await props.api.create_pro_policy(payload);
-            toast.add({ severity: 'success', summary: '策略已创建并同步下发', life: 2500 });
+            toast.add({ severity: 'success', summary: '策略已保存', life: 2500 });
         }
         dialogVisible.value = false;
         await loadData();
@@ -140,7 +141,7 @@ const toggleEnabled = async (row: ProRoutePolicy) => {
         await props.api.update_pro_policy(row.id, {
             enabled: !row.enabled,
         });
-        toast.add({ severity: 'success', summary: '状态已同步', life: 2000 });
+        toast.add({ severity: 'success', summary: '状态已保存', life: 2000 });
         await loadData();
     } catch (e: any) {
         toast.add({ severity: 'error', summary: '更新失败', detail: String(e?.response?.data || e), life: 3000 });
@@ -191,7 +192,7 @@ const appendVia = (ip: string) => {
             <Column field="mode" header="调度模式" style="min-width: 9rem">
                 <template #body="{ data }">
                     <Tag
-                        :value="data.mode === 'prefer_path' ? '指定路径' : data.mode === 'best_quality' ? '最优线路' : '默认直连'"
+                        :value="data.mode === 'relay_failover' ? '自动主备' : data.mode === 'prefer_path' ? '指定路径' : data.mode === 'best_quality' ? '最优线路' : '默认直连'"
                         :severity="data.mode === 'prefer_path' ? 'primary' : data.mode === 'best_quality' ? 'info' : 'secondary'"
                     />
                 </template>
@@ -199,14 +200,16 @@ const appendVia = (ip: string) => {
             <Column header="指定跳点 (Via)" style="min-width: 10rem">
                 <template #body="{ data }">
                     <div class="flex flex-wrap gap-1">
-                        <Tag v-for="v in data.via" :key="v" :value="ipLabel(v)" severity="contrast" />
+                        <Tag v-for="(v, index) in data.via" :key="v"
+                            :value="data.mode === 'relay_failover' ? (index === 0 ? '主 · ' : '备 · ') + ipLabel(v) : ipLabel(v)"
+                            severity="contrast" />
                         <span v-if="!data.via || data.via.length === 0" class="text-gray-400">-</span>
                     </div>
                 </template>
             </Column>
             <Column header="回退 / 阈值" style="min-width: 8rem">
                 <template #body="{ data }">
-                    <span>{{ data.fallback ? `回退 (≤${data.max_loss_pct}%)` : '不回退' }}</span>
+                    <span>{{ data.mode === 'relay_failover' ? (data.fallback ? '两路失败后回退' : '严格主备') : data.fallback ? `回退 (≤${data.max_loss_pct}%)` : '不回退' }}</span>
                 </template>
             </Column>
             <Column header="防蹭白名单" style="width: 6.5rem">
@@ -236,7 +239,7 @@ const appendVia = (ip: string) => {
                         <label class="block text-sm font-medium mb-1">优先级 (越小越优先)</label>
                         <InputNumber v-model="form.priority" class="w-full" :min="1" :max="9999" />
                     </div>
-                    <div>
+                    <div v-if="form.mode !== 'relay_failover'">
                         <label class="block text-sm font-medium mb-1">最大容忍丢包率 (%)</label>
                         <InputNumber v-model="form.max_loss_pct" class="w-full" :min="0" :max="100" />
                     </div>
@@ -277,8 +280,8 @@ const appendVia = (ip: string) => {
                     <Select v-model="form.mode" :options="modeOptions" optionLabel="label" optionValue="value" class="w-full" />
                 </div>
 
-                <div v-if="form.mode === 'prefer_path'">
-                    <label class="block text-sm font-medium mb-1">指定中转节点 IP (按顺序，逗号分隔)</label>
+                <div v-if="form.mode === 'prefer_path' || form.mode === 'relay_failover'">
+                    <label class="block text-sm font-medium mb-1">{{ form.mode === 'relay_failover' ? '主中继、备中继 IP（逗号分隔）' : '指定中转节点 IP (按顺序，逗号分隔)' }}</label>
                     <div class="flex gap-2">
                         <InputText v-model="viaText" class="flex-1 font-mono" placeholder="例如 172.30.2.2" />
                         <Select
@@ -290,7 +293,8 @@ const appendVia = (ip: string) => {
                             @update:modelValue="appendVia"
                         />
                     </div>
-                    <p class="mt-1 text-sm text-gray-500">各跳需运行 Pro 版并接收此策略；相邻跳点需已建立连接。</p>
+                    <p v-if="form.mode === 'relay_failover'" class="mt-1 text-sm text-gray-500">源、目的和两个中继须在同一网络，并运行支持自动主备的版本。每个候选只经过一个中继。</p>
+                    <p v-else class="mt-1 text-sm text-gray-500">各跳需运行 Pro 版并接收此策略；相邻跳点需已建立连接。</p>
                 </div>
 
                 <div class="flex flex-wrap gap-6 pt-2">

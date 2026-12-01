@@ -216,6 +216,12 @@ impl Peer {
         Ok(())
     }
 
+    pub(super) async fn try_send_probe(&self, msg: ZCPacket) {
+        if let Some(conn) = self.select_conn().await {
+            conn.try_send_probe(msg);
+        }
+    }
+
     pub async fn close_peer_conn(&self, conn_id: &PeerConnId) -> Result<(), Error> {
         let has_key = self.conns.contains_key(conn_id);
         if !has_key {

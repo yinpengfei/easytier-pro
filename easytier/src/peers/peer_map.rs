@@ -30,6 +30,7 @@ use super::{
 };
 
 pub struct PeerMap {
+    pub(super) failover: super::relay_failover::RelayFailover,
     global_ctx: ArcGlobalCtx,
     my_peer_id: PeerId,
     peer_map: DashMap<PeerId, Arc<Peer>>,
@@ -41,6 +42,7 @@ pub struct PeerMap {
 impl PeerMap {
     pub fn new(packet_send: PacketRecvChan, global_ctx: ArcGlobalCtx, my_peer_id: PeerId) -> Self {
         PeerMap {
+            failover: Default::default(),
             global_ctx,
             my_peer_id,
             peer_map: DashMap::new(),
@@ -134,6 +136,18 @@ impl PeerMap {
 
     pub fn has_peer(&self, peer_id: PeerId) -> bool {
         peer_id == self.my_peer_id || self.peer_map.contains_key(&peer_id)
+    }
+
+    pub(super) fn has_live_peer(&self, peer_id: PeerId) -> bool {
+        self.peer_map
+            .get(&peer_id)
+            .is_some_and(|peer| peer.has_live_conns())
+    }
+
+    pub(super) async fn try_send_probe(&self, msg: ZCPacket, peer_id: PeerId) {
+        if let Some(peer) = self.get_peer_by_id(peer_id) {
+            peer.try_send_probe(msg).await;
+        }
     }
 
     pub async fn send_msg_directly(&self, msg: ZCPacket, dst_peer_id: PeerId) -> Result<(), Error> {

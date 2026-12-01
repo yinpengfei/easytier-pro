@@ -89,7 +89,7 @@ export interface ProRoutePolicy {
     priority: number;
     src: string;
     dst: string;
-    mode: 'prefer_path' | 'best_quality' | 'default';
+    mode: 'prefer_path' | 'relay_failover' | 'best_quality' | 'default';
     via: string[];
     fallback: boolean;
     max_loss_pct: number;

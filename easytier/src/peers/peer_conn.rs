@@ -163,6 +163,10 @@ impl TunnelFilter for PeerSessionTunnelFilter {
         let Some(peer_id) = self.peer_id.load() else {
             return Some(data);
         };
+        // A strict relay packet already carries source-to-destination encryption.
+        if hdr.is_strict_relay() && hdr.to_peer_id.get() != peer_id {
+            return Some(data);
+        }
 
         let mut guard = self.session.lock().unwrap();
         let Some(session) = guard.as_mut() else {
@@ -1342,6 +1346,7 @@ impl PeerConn {
     }
 
     pub async fn start_recv_loop(&mut self, packet_recv_chan: PacketRecvChan) {
+        let ingress_peer = self.get_peer_id();
         let mut stream = self.recv.lock().await.take().unwrap();
         let sink = self.sink.clone();
         let sender = packet_recv_chan.clone();
@@ -1392,6 +1397,7 @@ impl PeerConn {
                     }
 
                     let mut zc_packet = ret.unwrap();
+                    zc_packet.ingress_peer = Some(ingress_peer);
                     let buf_len = zc_packet.buf_len() as u64;
                     let Some(peer_mgr_hdr) = zc_packet.mut_peer_manager_header() else {
                         tracing::error!(
@@ -1463,6 +1469,10 @@ impl PeerConn {
 
     pub async fn send_msg(&self, msg: ZCPacket) -> Result<(), Error> {
         Ok(self.sink.send(msg).await?)
+    }
+
+    pub(super) fn try_send_probe(&self, msg: ZCPacket) {
+        let _ = self.sink.try_send(msg);
     }
 
     pub fn get_peer_id(&self) -> PeerId {
