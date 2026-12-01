@@ -52,6 +52,8 @@ Windows 用户可按本机 Visual Studio、Protobuf 安装位置调整 `build_wi
 
 ## 验证与部署
 
+单台安装、Windows 批量安装、离线包及回滚说明见 [安装指南](docs/PRO_INSTALL.md)。
+
 测试范围、结果与限制见 [Pro 验证记录](docs/PRO_VERIFICATION.md)。
 生产配置、数据库、节点密钥、客户端分发包及完整运维日志保存在部署环境中，不随源码提交。
 升级时保留数据库和原配置，并备份运行中的可执行文件。

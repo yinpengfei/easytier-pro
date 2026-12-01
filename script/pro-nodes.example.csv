@@ -1,0 +1,4 @@
+Name,Host,User,Port,Service,BinDir,HostName,WebUrl,ProxyJump,HostKeyAlias
+server-01,server-01.example.com,root,22,easytier,,,,,
+server-02,server-02.example.com,ubuntu,22,easytier,,,,,
+new-server,new-server.example.com,root,22,,,new-server,,,

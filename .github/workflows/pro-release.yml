@@ -1,0 +1,89 @@
+name: EasyTier Pro Linux packages
+
+on:
+  push:
+    tags: ['pro-v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pro-packages-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            arch: x86_64
+            target: x86_64-unknown-linux-musl
+          - os: ubuntu-24.04-arm
+            arch: aarch64
+            target: aarch64-unknown-linux-musl
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Check installer and isolated rollback regressions
+        if: matrix.arch == 'x86_64'
+        run: |
+          sh -n script/install-pro.sh
+          sudo python3 script/test-pro-installer.py
+      - uses: ./.github/actions/prepare-build
+        with:
+          target: ${{ matrix.target }}
+          gui: 'false'
+          pnpm: 'false'
+          token: ${{ secrets.GITHUB_TOKEN }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: pro-${{ matrix.target }}
+      - name: Build managed node and CLI
+        env:
+          TARGET: ${{ matrix.target }}
+        run: cargo build --locked --release --target "$TARGET" -p easytier --bin easytier-core --bin easytier-cli
+      - name: Package with checksums
+        env:
+          TARGET: ${{ matrix.target }}
+          ARCH: ${{ matrix.arch }}
+          RELEASE_REF: ${{ github.ref_name }}
+        run: |
+          mkdir -p package assets
+          cp "target/$TARGET/release/easytier-core" "target/$TARGET/release/easytier-cli" LICENSE package/
+          printf '%s\n' "$RELEASE_REF" > package/VERSION
+          git rev-parse HEAD > package/BUILD_COMMIT
+          chmod 755 package/easytier-core package/easytier-cli
+          asset="easytier-pro-linux-$ARCH.tar.gz"
+          tar -czf "assets/$asset" -C package easytier-core easytier-cli LICENSE VERSION BUILD_COMMIT
+          (cd assets && sha256sum "$asset" > "$asset.sha256")
+      - uses: actions/upload-artifact@v5
+        with:
+          name: pro-linux-${{ matrix.arch }}
+          path: assets/*
+          if-no-files-found: error
+  release:
+    if: startsWith(github.ref, 'refs/tags/pro-v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: pro-linux-*
+          merge-multiple: true
+          path: assets
+      - name: Add installation scripts
+        run: |
+          cp script/install-pro.sh script/install-pro-fleet.ps1 script/install-all.ps1 script/pro-nodes.example.csv assets/
+          cp docs/PRO_INSTALL.md assets/INSTALL.md
+      - uses: softprops/action-gh-release@v2
+        with:
+          name: EasyTier Pro ${{ github.ref_name }}
+          generate_release_notes: true
+          files: assets/*
+          fail_on_unmatched_files: true
