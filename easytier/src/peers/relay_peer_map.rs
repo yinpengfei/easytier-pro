@@ -175,7 +175,7 @@ impl RelayPeerMap {
 
         self.states.entry(dst_peer_id).or_default().last_active_at = now;
 
-        if self.is_secure_mode_enabled() {
+        if self.is_secure_mode_enabled() && !super::route_trace::is_request(&msg) {
             match self.ensure_session(dst_peer_id, policy.clone()).await {
                 Ok(session) => {
                     let my_peer_id = self.my_peer_id;

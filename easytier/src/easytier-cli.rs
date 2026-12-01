@@ -2,7 +2,7 @@ use std::{
     collections::{BTreeMap, HashMap},
     ffi::OsString,
     future::Future,
-    net::{IpAddr, SocketAddr},
+    net::{IpAddr, Ipv4Addr, SocketAddr},
     path::PathBuf,
     pin::Pin,
     str::FromStr,
@@ -222,6 +222,8 @@ enum RouteSubCommand {
     List,
     /// Dump routes in CIDR format
     Dump,
+    /// Trace the actual EasyTier forwarding path to a virtual IPv4 address
+    Trace { destination: Ipv4Addr },
 }
 
 #[derive(Args, Debug)]
@@ -1619,6 +1621,47 @@ impl<'a> CommandHandler<'a> {
         })
     }
 
+    async fn handle_route_trace(&self, destination: Ipv4Addr) -> Result<(), Error> {
+        use easytier::proto::api::instance::TraceRouteRequest;
+        let results = self.collect_instance_results(|handler| Box::pin(async move {
+            let mut controller = BaseController::default();
+            controller.timeout_ms = 6500;
+            handler.get_peer_manager_client().await?.trace_route(controller, TraceRouteRequest {
+                instance: Some(handler.instance_selector.clone()),
+                destination: destination.to_string(),
+            }).await.map_err(|error| match error {
+                RpcError::InvalidMethodIndex(..) => anyhow::anyhow!("Upgrade the local easytier-core to use route trace").into(),
+                _ => anyhow::Error::new(error).into(),
+            })
+        })).await?;
+        let any_complete = results.iter().any(|r| r.value.error.is_empty());
+        if *self.output_format == OutputFormat::Json {
+            self.print_json_results(results)?;
+        } else {
+            self.print_results(&results, |trace| {
+                println!("EasyTier trace to {destination}");
+                for (index, hop) in trace.hops.iter().enumerate() {
+                    println!("{:>2}  {:<15}  {}  (peer {})",
+                        index + 1, if hop.ipv4.is_empty() { "-" } else { &hop.ipv4 },
+                        hop.hostname, hop.peer_id);
+                }
+                if !trace.selection.is_empty() {
+                    println!("Source policy: {}", trace.selection);
+                }
+                if trace.error.is_empty() {
+                    println!("Destination reached, trace round trip {} ms", trace.elapsed_ms);
+                } else {
+                    println!("Incomplete: {}", trace.error);
+                }
+                Ok(())
+            })?;
+        }
+        if !any_complete {
+            return Err(anyhow::anyhow!("Destination could not be confirmed").into());
+        }
+        Ok(())
+    }
+
     async fn handle_foreign_network_list(&self, include_trusted_keys: bool) -> Result<(), Error> {
         let results = self
             .collect_instance_results(|handler| {
@@ -2938,6 +2981,7 @@ async fn main() -> Result<(), Error> {
         SubCommand::Route(route_args) => match route_args.sub_command {
             Some(RouteSubCommand::List) | None => handler.handle_route_list().await?,
             Some(RouteSubCommand::Dump) => handler.handle_route_dump().await?,
+            Some(RouteSubCommand::Trace { destination }) => handler.handle_route_trace(destination).await?,
         },
         SubCommand::Stun => {
             timeout(Duration::from_secs(25), async move {

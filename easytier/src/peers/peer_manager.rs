@@ -70,6 +70,7 @@ use super::{
     peer_task::ExternalTaskSignal,
     relay_failover::{self, Decision},
     relay_peer_map::RelayPeerMap,
+    route_trace::{self, Outcome as TraceOutcome, Selection as TraceSelection, Trace, TraceState},
     route_trait::{ArcRoute, Route},
 };
 
@@ -184,6 +185,7 @@ pub struct PeerManager {
     traffic_metrics: Arc<TrafficMetricRecorder>,
 
     peer_session_store: Arc<PeerSessionStore>,
+    route_trace: Arc<TraceState>,
     is_secure_mode_enabled: bool,
 }
 
@@ -444,6 +446,7 @@ impl PeerManager {
             traffic_metrics,
 
             peer_session_store,
+            route_trace: Default::default(),
             is_secure_mode_enabled,
         }
     }
@@ -938,6 +941,7 @@ impl PeerManager {
         let pipe_line = self.peer_packet_process_pipeline.clone();
         let foreign_client = self.foreign_network_client.clone();
         let relay_peer_map = self.relay_peer_map.clone();
+        let route_trace = self.route_trace.clone();
         let foreign_mgr = self.foreign_network_manager.clone();
         let encryptor = self.encryptor.clone();
         let compress_algo = self.data_compress_algo;
@@ -1013,6 +1017,12 @@ impl PeerManager {
                     relay_failover::receive_probe(&peers, &ret).await;
                     continue;
                 }
+                if packet_type == PacketType::RouteTrace as u8 {
+                    if route_trace.allow_request(Instant::now()) {
+                        Self::handle_route_trace_request(&peers, &foreign_client, &relay_peer_map, &encryptor, ret).await;
+                    }
+                    continue;
+                }
                 if to_peer_id != my_peer_id {
                     if hdr.is_strict_relay() {
                         if is_relay_data_packet
@@ -1033,41 +1043,9 @@ impl PeerManager {
                         }
                         continue;
                     }
-                    if disable_relay_data && is_relay_data_packet {
-                        tracing::debug!(
-                            ?from_peer_id,
-                            ?to_peer_id,
-                            packet_type,
-                            "drop forwarded relay data while relay data is disabled"
-                        );
+                    if is_relay_data_packet && !peers.relay_data_allowed(from_peer_id, to_peer_id).await {
+                        tracing::debug!(?from_peer_id, ?to_peer_id, packet_type, "relay data blocked");
                         continue;
-                    }
-
-                    let relay_peer_whitelist = global_ctx.get_relay_peer_whitelist();
-                    if !relay_peer_whitelist.is_empty() && is_relay_data_packet {
-                        let from_ip = peers.get_ipv4_by_peer_id(from_peer_id).await;
-                        let to_ip = peers.get_ipv4_by_peer_id(to_peer_id).await;
-                        let allowed = match (from_ip, to_ip) {
-                            (Some(f), Some(t)) => {
-                                relay_peer_whitelist
-                                    .iter()
-                                    .any(|p| crate::common::config::ipv4_matches_pattern(f, p))
-                                    && relay_peer_whitelist
-                                        .iter()
-                                        .any(|p| crate::common::config::ipv4_matches_pattern(t, p))
-                            }
-                            _ => false,
-                        };
-                        if !allowed {
-                            tracing::debug!(
-                                ?from_peer_id,
-                                ?to_peer_id,
-                                ?from_ip,
-                                ?to_ip,
-                                "drop forwarded relay data not in relay_peer_whitelist"
-                            );
-                            continue;
-                        }
                     }
 
                     if hdr.forward_counter > 7 {
@@ -1167,6 +1145,11 @@ impl PeerManager {
                                 continue;
                             }
                         }
+                    }
+
+                    if packet_type == PacketType::RouteTraceReply as u8 {
+                        route_trace.accept_reply(&ret, my_peer_id);
+                        continue;
                     }
 
                     self_rx_bytes.add(buf_len as u64);
@@ -1547,6 +1530,134 @@ impl PeerManager {
         result
     }
 
+    pub(crate) async fn trace_route(&self, destination: Ipv4Addr) -> Result<instance::TraceRouteResponse, Error> {
+        let started = Instant::now();
+        let mut trace = Trace::new(self.my_peer_id);
+        let local = self.global_ctx.is_ip_local_virtual_ip(&IpAddr::V4(destination));
+        let dst_peer = if local {
+            Some(self.my_peer_id)
+        } else {
+            self.peers.get_peer_id_by_ipv4(&destination).await
+        };
+        let mut error = String::new();
+        if let Some(dst) = dst_peer
+            && self.peers.get_ipv4_by_peer_id(dst).await == Some(destination)
+        {
+            if local {
+                trace.outcome = TraceOutcome::Reached;
+            } else {
+                self.check_p2p_only_before_send(dst)?;
+                let receiver = self.route_trace.begin(&trace, dst)?;
+                let mut packet = trace.packet(self.my_peer_id, dst, PacketType::RouteTrace);
+                packet.mut_peer_manager_header().unwrap().set_latency_first(self.global_ctx.latency_first());
+                let run = async {
+                    Self::send_msg_internal(
+                        &self.peers, &self.foreign_network_client, &self.relay_peer_map, None, packet, dst,
+                    ).await?;
+                    receiver.await.map_err(|_| Error::RouteError(Some("Trace stopped before a reply arrived".into())))
+                };
+                match tokio::time::timeout(route_trace::TIMEOUT, run).await {
+                    Ok(Ok(reply)) => trace = reply,
+                    Ok(Err(failure)) => error = failure.to_string(),
+                    Err(_) => error = TraceOutcome::Pending.message(0),
+                }
+            }
+        } else {
+            error = "Destination is not a known EasyTier virtual IPv4 address".into();
+        }
+
+        let mut hops = Vec::with_capacity(trace.hops.len());
+        for peer_id in trace.hops {
+            let ipv4 = self.peers.get_ipv4_by_peer_id(peer_id).await.map(|v| v.to_string()).unwrap_or_default();
+            let hostname = if peer_id == self.my_peer_id {
+                self.global_ctx.get_hostname()
+            } else {
+                self.peers.get_route_peer_info(peer_id).await.and_then(|info| info.hostname).unwrap_or_default()
+            };
+            hops.push(instance::trace_route_response::Hop { peer_id, ipv4, hostname });
+        }
+        Ok(instance::TraceRouteResponse {
+            hops,
+            selection: if trace.outcome == TraceOutcome::Pending { String::new() } else { trace.selection.label().into() },
+            elapsed_ms: started.elapsed().as_millis().min(u32::MAX.into()) as u32,
+            error: if error.is_empty() { trace.outcome.message(trace.detail) } else { error },
+        })
+    }
+
+    async fn handle_route_trace_request(
+        peers: &Arc<PeerMap>,
+        foreign_client: &Arc<ForeignNetworkClient>,
+        relay_map: &Arc<RelayPeerMap>,
+        encryptor: &Arc<dyn Encryptor>,
+        mut packet: ZCPacket,
+    ) {
+        let Some(mut trace) = Trace::decode(&packet) else { return };
+        let hdr = packet.peer_manager_header().unwrap();
+        let source = hdr.from_peer_id.get();
+        let destination = hdr.to_peer_id.get();
+        let local = peers.my_peer_id();
+        tracing::debug!(local, source, destination, ingress = ?packet.ingress_peer,
+            counter = hdr.forward_counter, hops = ?trace.hops, "route trace request received");
+        if trace.outcome != TraceOutcome::Pending
+            || trace.hops.first().copied() != Some(source)
+            || trace.hops.last().copied() != packet.ingress_peer
+            || trace.hops.len() >= route_trace::MAX_NODES
+            || trace.hops.contains(&local)
+            || hdr.forward_counter as usize != trace.hops.len()
+        {
+            return;
+        }
+        trace.hops.push(local);
+
+        if destination == local {
+            trace.outcome = TraceOutcome::Reached;
+        } else if trace.hops.len() == route_trace::MAX_NODES {
+            trace.outcome = TraceOutcome::HopLimit;
+        } else {
+            let strict = hdr.is_strict_relay();
+            let allowed = if strict {
+                hdr.forward_counter == 1 && relay_failover::can_forward_strict(peers, &packet, source, destination).await
+            } else {
+                peers.relay_data_allowed(source, destination).await
+            };
+            if !allowed {
+                trace.outcome = TraceOutcome::Forbidden;
+            } else {
+                let hdr = packet.mut_peer_manager_header().unwrap();
+                if hdr.forward_counter > 2 {
+                    hdr.set_latency_first(false);
+                }
+                hdr.forward_counter += 1;
+                trace.write(packet.mut_payload());
+                let send = async {
+                    if strict {
+                        peers.send_msg_directly(packet, destination).await
+                    } else {
+                        Self::send_msg_internal(peers, foreign_client, relay_map, None, packet, destination).await
+                    }
+                };
+                match tokio::time::timeout(Duration::from_millis(250), send).await {
+                    Ok(Ok(())) => return,
+                    Ok(Err(Error::RouteTraceUnsupported(id))) => {
+                        trace.outcome = TraceOutcome::Unsupported;
+                        trace.detail = id;
+                    }
+                    Ok(Err(Error::RouteTraceForeignNetwork)) => trace.outcome = TraceOutcome::ForeignNetwork,
+                    _ => trace.outcome = TraceOutcome::Unavailable,
+                }
+            }
+        }
+
+        let mut reply = trace.packet(local, source, PacketType::RouteTraceReply);
+        tracing::debug!(local, source, outcome = ?trace.outcome, hops = ?trace.hops, "sending route trace reply");
+        if Self::try_compress_and_encrypt(CompressorAlgo::None, encryptor, &mut reply, relay_map.is_secure_mode_enabled()).await.is_ok() {
+            let _ = tokio::time::timeout(
+                Duration::from_millis(250),
+                Self::send_msg_default(peers, foreign_client, relay_map, reply, source, NextHopPolicy::LeastHop),
+            ).await;
+        }
+    }
+
     async fn send_msg_default(
         peers: &Arc<PeerMap>,
         foreign_network_client: &Arc<ForeignNetworkClient>,
@@ -1584,7 +1695,9 @@ impl PeerManager {
         let policy = Self::get_next_hop_policy(hdr.is_latency_first());
         let packet_type = hdr.packet_type;
         let from_peer_id = hdr.from_peer_id.get();
-        let is_data_packet = Self::is_relay_data_zc_packet(&msg);
+        let is_trace = route_trace::is_request(&msg);
+        let is_source_trace = is_trace && from_peer_id == peers.my_peer_id();
+        let is_data_packet = is_trace || Self::is_relay_data_zc_packet(&msg);
         let msg_len = msg.buf_len() as u64;
 
         let mut custom_mode = None;
@@ -1621,23 +1734,29 @@ impl PeerManager {
                 let key = rp.failover_endpoints().ok_or_else(|| {
                     Error::RouteError(Some("invalid relay failover policy".into()))
                 })?;
-                let result = match peers.failover.select(&key, peers, dst_peer_id) {
-                    Decision::Relay(relay) => {
+                let result = match peers.failover.select(&key, peers, dst_peer_id, !is_trace) {
+                    Decision::Relay(relay, index) => {
+                        if is_trace {
+                            route_trace::set_selection(&mut msg, if index == 0 { TraceSelection::Primary } else { TraceSelection::Backup });
+                        }
                         let hdr = msg.mut_peer_manager_header().unwrap();
                         hdr.set_strict_relay();
                         hdr.forward_counter = 1;
-                        if relay_peer_map.is_secure_mode_enabled() {
+                        if relay_peer_map.is_secure_mode_enabled() && !is_trace {
                             let session =
                                 relay_peer_map.ensure_session(dst_peer_id, policy).await?;
                             session.encrypt_payload(from_peer_id, dst_peer_id, &mut msg)?;
                         }
                         let result = peers.send_msg_directly(msg, relay).await;
-                        if result.is_err() {
+                        if result.is_err() && !is_trace {
                             peers.failover.send_failed(&key, relay);
                         }
                         result
                     }
                     Decision::Unavailable if rp.fallback => {
+                        if is_trace {
+                            route_trace::set_selection(&mut msg, TraceSelection::Fallback);
+                        }
                         Self::send_msg_default(
                             peers,
                             foreign_network_client,
@@ -1697,10 +1816,16 @@ impl PeerManager {
                         }
                     }
                     if let Some(via_id) = chosen_via {
+                        if is_source_trace {
+                            route_trace::set_selection(&mut msg, TraceSelection::Preferred);
+                        }
                         peers.send_msg_directly(msg, via_id).await
                     } else if (next_via.is_none() && from_peer_id != peers.my_peer_id())
                         || rp.fallback
                     {
+                        if is_source_trace {
+                            route_trace::set_selection(&mut msg, TraceSelection::Fallback);
+                        }
                         Self::send_msg_default(
                             peers,
                             foreign_network_client,
@@ -1717,6 +1842,9 @@ impl PeerManager {
                     }
                 }
                 crate::common::config::RoutePolicyMode::BestQuality => {
+                    if is_source_trace {
+                        route_trace::set_selection(&mut msg, TraceSelection::BestQuality);
+                    }
                     if let Some(gateway) = peers
                         .get_gateway_peer_id(dst_peer_id, NextHopPolicy::LeastCost)
                         .await
@@ -2693,6 +2821,11 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(10), try_packet(primary.my_peer_id()))
             .await
             .unwrap();
+        let trace = source.trace_route(key[1]).await.unwrap();
+        assert!(trace.error.is_empty(), "{trace:?}");
+        assert_eq!(trace.selection, "primary");
+        assert_eq!(trace.hops.iter().map(|hop| hop.peer_id).collect::<Vec<_>>(),
+            [source.my_peer_id(), primary.my_peer_id(), destination.my_peer_id()]);
 
         let started = Instant::now();
         if fault == 2 {
@@ -2723,6 +2856,11 @@ mod tests {
         if fault != 0 {
             assert!(source.peers.has_peer(primary.my_peer_id()));
         }
+        let trace = source.trace_route(key[1]).await.unwrap();
+        assert!(trace.error.is_empty(), "{trace:?}");
+        assert_eq!(trace.selection, "backup");
+        assert_eq!(trace.hops.iter().map(|hop| hop.peer_id).collect::<Vec<_>>(),
+            [source.my_peer_id(), backup.my_peer_id(), destination.my_peer_id()]);
         println!(
             "relay failover fault={fault} secure={secure}: backup delivered in {:?}, attempts={attempts}, no_reply={lost}",
             started.elapsed()
@@ -2782,6 +2920,11 @@ mod tests {
                 async move {
                     for observer in &nodes {
                         for (index, target) in nodes.iter().enumerate() {
+                            if observer.my_peer_id() != target.my_peer_id()
+                                && !observer.peers.has_peer(target.my_peer_id())
+                            {
+                                return false;
+                            }
                             let expected = format!("10.42.0.{}", index + 1).parse().unwrap();
                             if observer
                                 .peers
@@ -2799,6 +2942,19 @@ mod tests {
             Duration::from_secs(5),
         )
         .await;
+
+        let destination_ip = "10.42.0.4".parse().unwrap();
+        let trace = nodes[0].trace_route(destination_ip).await.unwrap();
+        assert!(trace.error.is_empty(), "{trace:?}");
+        assert_eq!(trace.selection, "preferred");
+        assert_eq!(trace.hops.iter().map(|hop| hop.peer_id).collect::<Vec<_>>(),
+            nodes.iter().map(|node| node.my_peer_id()).collect::<Vec<_>>());
+
+        nodes[1].get_global_ctx().set_relay_peer_whitelist(vec!["10.42.0.1".into()]);
+        let blocked = nodes[0].trace_route(destination_ip).await.unwrap();
+        assert!(blocked.error.contains("blocked"), "{blocked:?}");
+        assert_eq!(blocked.hops.len(), 2);
+        nodes[1].get_global_ctx().set_relay_peer_whitelist(vec!["10.42.0.1".into(), "10.42.0.4".into()]);
 
         let send = || {
             let mut pkt = ZCPacket::new_with_payload(b"pro-path-regression");
@@ -2857,6 +3013,10 @@ mod tests {
         nodes[0]
             .get_global_ctx()
             .set_route_policies(vec![unavailable]);
+        let fallback = nodes[0].trace_route(destination_ip).await.unwrap();
+        assert!(fallback.error.is_empty(), "{fallback:?}");
+        assert_eq!(fallback.selection, "fallback");
+        assert_eq!(fallback.hops.len(), 2);
         PeerManager::send_msg_internal(
             &nodes[0].peers,
             &nodes[0].foreign_network_client,

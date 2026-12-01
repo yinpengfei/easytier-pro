@@ -165,6 +165,14 @@ impl PeerMap {
             return Ok(());
         }
 
+        if super::route_trace::is_request(&msg)
+            && !self.get_route_peer_info(dst_peer_id).await
+                .and_then(|peer| peer.feature_flag)
+                .is_some_and(|flags| flags.support_route_trace)
+        {
+            return Err(Error::RouteTraceUnsupported(dst_peer_id));
+        }
+
         match self.get_peer_by_id(dst_peer_id) {
             Some(peer) => {
                 peer.send_msg(msg).await?;
@@ -179,6 +187,23 @@ impl PeerMap {
         }
 
         Ok(())
+    }
+
+    pub(super) async fn relay_data_allowed(&self, source: PeerId, destination: PeerId) -> bool {
+        if self.global_ctx.flags_arc().disable_relay_data {
+            return false;
+        }
+        let whitelist = self.global_ctx.get_relay_peer_whitelist();
+        if whitelist.is_empty() {
+            return true;
+        }
+        for id in [source, destination] {
+            let Some(ip) = self.get_ipv4_by_peer_id(id).await else { return false };
+            if !whitelist.iter().any(|p| crate::common::config::ipv4_matches_pattern(ip, p)) {
+                return false;
+            }
+        }
+        true
     }
 
     pub async fn get_gateway_peer_id(

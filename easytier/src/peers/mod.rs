@@ -14,6 +14,7 @@ pub mod peer_session;
 pub(crate) mod public_ipv6;
 mod relay_failover;
 pub mod relay_peer_map;
+mod route_trace;
 pub mod route_trait;
 pub mod rpc_service;
 mod traffic_metrics;

@@ -164,7 +164,10 @@ impl TunnelFilter for PeerSessionTunnelFilter {
             return Some(data);
         };
         // A strict relay packet already carries source-to-destination encryption.
-        if hdr.is_strict_relay() && hdr.to_peer_id.get() != peer_id {
+        if hdr.is_strict_relay()
+            && hdr.packet_type != PacketType::RouteTrace as u8
+            && hdr.to_peer_id.get() != peer_id
+        {
             return Some(data);
         }
 
@@ -174,7 +177,9 @@ impl TunnelFilter for PeerSessionTunnelFilter {
         };
 
         let my_peer_id = self.my_peer_id.load();
-        if my_peer_id != hdr.from_peer_id.get() {
+        // A trace keeps the original endpoints in its header, but each hop can
+        // read and update the hop list after authenticating its neighbour.
+        if hdr.packet_type != PacketType::RouteTrace as u8 && my_peer_id != hdr.from_peer_id.get() {
             return Some(data);
         }
 
@@ -218,7 +223,8 @@ impl TunnelFilter for PeerSessionTunnelFilter {
             return Some(Ok(data));
         };
 
-        if from_peer_id != peer_id {
+        let trace = hdr.packet_type == PacketType::RouteTrace as u8;
+        if !trace && from_peer_id != peer_id {
             return Some(Ok(data));
         }
 
@@ -228,11 +234,11 @@ impl TunnelFilter for PeerSessionTunnelFilter {
         };
 
         let my_peer_id = self.my_peer_id.load();
-        if hdr.to_peer_id.get() != my_peer_id {
+        if !trace && hdr.to_peer_id.get() != my_peer_id {
             return Some(Ok(data));
         }
 
-        if let Err(e) = session.decrypt_payload(from_peer_id, my_peer_id, &mut data) {
+        if let Err(e) = session.decrypt_payload(peer_id, my_peer_id, &mut data) {
             if !session.is_valid() {
                 // Session auto-invalidated after too many consecutive failures.
                 // Close the connection to trigger reconnection with a fresh handshake.

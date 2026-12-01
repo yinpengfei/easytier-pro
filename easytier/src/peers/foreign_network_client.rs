@@ -60,6 +60,9 @@ impl ForeignNetworkClient {
     }
 
     pub async fn send_msg(&self, msg: ZCPacket, peer_id: PeerId) -> Result<(), Error> {
+        if super::route_trace::is_request(&msg) {
+            return Err(Error::RouteTraceForeignNetwork);
+        }
         if let Some(next_hop) = self.get_next_hop(peer_id) {
             let ret = self.peer_map.send_msg_directly(msg, next_hop).await;
             if ret.is_err() {

@@ -16,6 +16,7 @@ use crate::{
             ListPeerResponse, ListPublicIpv6InfoRequest, ListPublicIpv6InfoResponse,
             ListRouteRequest, ListRouteResponse, PeerInfo, PeerManageRpc, RevokeCredentialRequest,
             RevokeCredentialResponse, ShowNodeInfoRequest, ShowNodeInfoResponse,
+            TraceRouteRequest, TraceRouteResponse,
         },
         rpc_types::{self, controller::BaseController},
     },
@@ -118,6 +119,17 @@ impl PeerManageRpc for PeerManagerRpcService {
             routes: weak_upgrade(&self.peer_manager)?.list_routes().await,
         };
         Ok(reply)
+    }
+
+    async fn trace_route(
+        &self,
+        _: BaseController,
+        request: TraceRouteRequest,
+    ) -> Result<TraceRouteResponse, rpc_types::error::Error> {
+        let destination = request.destination.parse::<std::net::Ipv4Addr>()
+            .map_err(|_| anyhow::anyhow!("Destination must be an EasyTier IPv4 address"))?;
+        weak_upgrade(&self.peer_manager)?.trace_route(destination).await
+            .map_err(|error| anyhow::Error::new(error).into())
     }
 
     async fn dump_route(

@@ -36,7 +36,7 @@ pub(super) type PathKey = [Ipv4Addr; 4];
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Decision {
-    Relay(PeerId),
+    Relay(PeerId, usize),
     Checking,
     Unavailable,
 }
@@ -162,7 +162,7 @@ impl Group {
             tracing::info!(?key, from = ?previous, to = ?self.selected, recovery = recover, "relay failover selection changed");
         }
         if let Some(i) = self.selected {
-            return Decision::Relay(self.candidates[i].path.unwrap().relay);
+            return Decision::Relay(self.candidates[i].path.unwrap().relay, i);
         }
         if self.candidates.iter().all(|c| !c.eligible()) {
             return Decision::Unavailable;
@@ -192,18 +192,20 @@ pub(super) struct RelayFailover {
 }
 
 impl RelayFailover {
-    pub(super) fn select(&self, key: &PathKey, peers: &PeerMap, destination: PeerId) -> Decision {
+    pub(super) fn select(&self, key: &PathKey, peers: &PeerMap, destination: PeerId, business: bool) -> Decision {
         let now = Instant::now();
         let mut groups = self.groups.lock().unwrap();
         let Some(group) = groups.get_mut(key) else {
             return Decision::Checking;
         };
-        if now.duration_since(group.last_traffic) >= IDLE_AFTER {
+        if business && now.duration_since(group.last_traffic) >= IDLE_AFTER {
             for candidate in &mut group.candidates {
                 candidate.due = candidate.due.min(now);
             }
         }
-        group.last_traffic = now;
+        if business {
+            group.last_traffic = now;
+        }
         for candidate in &mut group.candidates {
             if candidate
                 .path
@@ -214,6 +216,7 @@ impl RelayFailover {
         }
         group.choose(now, key)
     }
+
 
     pub(super) fn send_failed(&self, key: &PathKey, relay: PeerId) {
         let now = Instant::now();
@@ -571,12 +574,12 @@ mod tests {
             });
             candidate.last_good = Some(now);
         }
-        assert_eq!(group.choose(now, &key), Decision::Relay(2));
+        assert_eq!(group.choose(now, &key), Decision::Relay(2, 0));
         let failed_at = now + Duration::from_secs(6);
         group.candidates[0].misses = MAX_MISSES;
         assert_eq!(group.choose(failed_at, &key), Decision::Checking);
         group.candidates[1].last_good = Some(failed_at);
-        assert_eq!(group.choose(failed_at, &key), Decision::Relay(3));
+        assert_eq!(group.choose(failed_at, &key), Decision::Relay(3, 1));
 
         let short_recovery = failed_at + RECOVERY;
         let primary = &mut group.candidates[0];
@@ -584,11 +587,11 @@ mod tests {
         primary.healthy_since = Some(short_recovery - Duration::from_secs(10));
         primary.successes = 3;
         primary.last_good = Some(short_recovery);
-        assert_eq!(group.choose(short_recovery, &key), Decision::Relay(3));
+        assert_eq!(group.choose(short_recovery, &key), Decision::Relay(3, 1));
         let stable_recovery = failed_at + COOLDOWN;
         group.candidates[0].last_good = Some(stable_recovery);
         group.candidates[1].last_good = Some(stable_recovery);
-        assert_eq!(group.choose(stable_recovery, &key), Decision::Relay(2));
+        assert_eq!(group.choose(stable_recovery, &key), Decision::Relay(2, 0));
         group.candidates[0].path = None;
         group.candidates[1].path = None;
         assert_eq!(group.choose(stable_recovery, &key), Decision::Unavailable);

@@ -129,6 +129,23 @@ message ListRouteRequest { InstanceIdentifier instance = 1; }
 
 message ListRouteResponse { repeated Route routes = 1; }
 
+message TraceRouteRequest {
+  InstanceIdentifier instance = 1;
+  string destination = 2;
+}
+
+message TraceRouteResponse {
+  message Hop {
+    uint32 peer_id = 1;
+    string ipv4 = 2;
+    string hostname = 3;
+  }
+  repeated Hop hops = 1;
+  string selection = 2;
+  uint32 elapsed_ms = 3;
+  string error = 4;
+}
+
 message DumpRouteRequest { InstanceIdentifier instance = 1; }
 
 message DumpRouteResponse { string result = 1; }
@@ -197,6 +214,7 @@ service PeerManageRpc {
   rpc ShowNodeInfo(ShowNodeInfoRequest) returns (ShowNodeInfoResponse);
   rpc GetForeignNetworkSummary(GetForeignNetworkSummaryRequest)
       returns (GetForeignNetworkSummaryResponse);
+  rpc TraceRoute(TraceRouteRequest) returns (TraceRouteResponse);
 }
 
 enum ConnectorStatus {

@@ -59,6 +59,15 @@ impl PeerManageRpc for PeerManageRpcService {
             .await
     }
 
+    async fn trace_route(
+        &self,
+        ctrl: Self::Controller,
+        req: instance::TraceRouteRequest,
+    ) -> crate::proto::rpc_types::error::Result<instance::TraceRouteResponse> {
+        super::get_instance_service(&self.instance_manager, &req.instance)?
+            .get_peer_manage_service().trace_route(ctrl, req).await
+    }
+
     async fn dump_route(
         &self,
         ctrl: Self::Controller,

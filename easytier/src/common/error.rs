@@ -20,6 +20,10 @@ pub enum Error {
     PeerNoConnectionError(PeerId),
     #[error("RouteError: {0:?}")]
     RouteError(Option<String>),
+    #[error("peer {0} does not support route trace")]
+    RouteTraceUnsupported(PeerId),
+    #[error("route trace cannot cross a foreign network")]
+    RouteTraceForeignNetwork,
     #[error("Not found")]
     NotFound,
     #[error("Invalid Url: {0}")]

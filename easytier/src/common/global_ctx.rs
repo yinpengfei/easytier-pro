@@ -276,6 +276,7 @@ impl GlobalCtx {
         feature_flags.no_relay_kcp = flags.disable_relay_kcp;
         feature_flags.support_conn_list_sync = true;
         feature_flags.support_relay_failover = true;
+        feature_flags.support_route_trace = true;
         feature_flags.quic_input = !flags.disable_quic_input;
         feature_flags.no_relay_quic = flags.disable_relay_quic;
         feature_flags.need_p2p = flags.need_p2p;

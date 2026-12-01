@@ -89,6 +89,8 @@ pub enum PacketType {
     RelayHandshake = 20,
     RelayHandshakeAck = 21,
     RelayPathProbe = 22,
+    RouteTrace = 23,
+    RouteTraceReply = 24,
 
     // used internally,
     DataWithKcpSrcModified = 18,
