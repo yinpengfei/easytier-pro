@@ -1,0 +1,30 @@
+name: 维护任务 / Maintenance task
+description: 认领测试、文档、兼容性或已有问题 / Scope a maintenance task
+title: '[maint] '
+body:
+  - type: textarea
+    id: scope
+    attributes:
+      label: 任务范围 / Scope
+      description: 对应哪项路线图或已有问题？请说明本次准备完成的具体部分。
+    validations:
+      required: true
+  - type: textarea
+    id: pointers
+    attributes:
+      label: 代码或文档入口 / Starting points
+      description: 可选。相关文件、现有行为、参考用例或最小复现。
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: 完成条件 / Done when
+      description: 需要新增哪些行为、文档或可复现验证？哪些内容不在本次范围？
+    validations:
+      required: true
+  - type: textarea
+    id: validation
+    attributes:
+      label: 验证安排 / Validation
+      description: 可使用的系统、架构、测试网络和预计检查；不需要生产访问权限。
+    validations:
+      required: true

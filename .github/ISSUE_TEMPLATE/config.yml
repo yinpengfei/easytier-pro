@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: 安装与故障排查 / Installation and troubleshooting
+    url: https://github.com/yinpengfei/easytier-pro/blob/main/docs/TROUBLESHOOTING.md
+    about: 先区分服务、实例和网络状态 / Check service, instance and network state separately
+  - name: 贡献与维护任务 / Contributing
+    url: https://github.com/yinpengfei/easytier-pro/blob/main/CONTRIBUTING.md
+    about: 构建、测试、PR 与任务认领 / Build, test and contribute

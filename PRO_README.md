@@ -1,5 +1,7 @@
 # EasyTier Pro 二次开发
 
+[项目首页](README.md) · [开发与测试](docs/DEVELOPMENT.md) · [架构](docs/ARCHITECTURE.md) · [参与维护](CONTRIBUTING.md)
+
 基于上游 EasyTier `8428a89d2dabc94c97d370ec607c6ca142473626`（2.6.4）。
 上游使用说明和许可证保持在原有 README、LICENSE 文件中。
 

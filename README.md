@@ -1,328 +1,90 @@
-# EasyTier
+# EasyTier Pro
 
-This repository includes Pro extensions. See [Pro development and usage](PRO_README.md) and [verification results](docs/PRO_VERIFICATION.md).
+[English](README_EN.md) · [安装](docs/PRO_INSTALL.md) · [参与维护](CONTRIBUTING.md) · [维护路线图](docs/ROADMAP.md) · [全部文档](docs/README.md)
 
-[![Github release](https://img.shields.io/github/v/tag/EasyTier/EasyTier)](https://github.com/EasyTier/EasyTier/releases)
-[![GitHub](https://img.shields.io/github/license/EasyTier/EasyTier)](https://github.com/EasyTier/EasyTier/blob/main/LICENSE)
-[![GitHub last commit](https://img.shields.io/github/last-commit/EasyTier/EasyTier)](https://github.com/EasyTier/EasyTier/commits/main)
-[![GitHub issues](https://img.shields.io/github/issues/EasyTier/EasyTier)](https://github.com/EasyTier/EasyTier/issues)
-[![GitHub Core Actions](https://github.com/EasyTier/EasyTier/actions/workflows/core.yml/badge.svg)](https://github.com/EasyTier/EasyTier/actions/workflows/core.yml)
-[![GitHub GUI Actions](https://github.com/EasyTier/EasyTier/actions/workflows/gui.yml/badge.svg)](https://github.com/EasyTier/EasyTier/actions/workflows/gui.yml)
-[![GitHub Test Actions](https://github.com/EasyTier/EasyTier/actions/workflows/test.yml/badge.svg)](https://github.com/EasyTier/EasyTier/actions/workflows/test.yml)
-[![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/EasyTier/EasyTier)
+[![Linux packages](https://github.com/yinpengfei/easytier-pro/actions/workflows/pro-release.yml/badge.svg)](https://github.com/yinpengfei/easytier-pro/actions/workflows/pro-release.yml)
+[![Release](https://img.shields.io/github/v/release/yinpengfei/easytier-pro)](https://github.com/yinpengfei/easytier-pro/releases)
 
-[简体中文](/README_CN.md) | [English](/README.md)
+基于 [EasyTier](https://github.com/EasyTier/EasyTier) 的社区二次开发分支，面向多节点组网的集中管理、链路策略和批量运维。
+本仓库是独立维护的 Pro 分支，不是上游官方发行版。欢迎通过复现问题、补测试、改文档和提交 PR 一起维护。
 
-> ✨ A simple, secure, decentralized virtual private network solution powered by Rust and Tokio
+## 做了什么
 
-<p align="center">
-<img src="assets/config-page.png" width="300" alt="config page">
-<img src="assets/running-page.png" width="300" alt="running page">
-</p>
+| 能力 | 说明 |
+| --- | --- |
+| 设备总览 | 虚拟 IP、公网 IP、NAT 类型、备注、标签、流量和实例状态 |
+| 网络模板 | 统一组网参数，为新设备分配模板和虚拟 IP |
+| 链路策略 | 默认选路、质量优先、按顺序指定中转节点，以及失败回退 |
+| 中继白名单 | 根据受保护规则生成允许中继的源、目的地址集合 |
+| 策略热更新 | 仅修改策略或白名单时保留实例、TUN 和监听端口 |
+| 批量安装 | 从 Windows 通过 SSH 逐台安装 Linux 节点，支持离线包、备份和失败回滚 |
 
-📚 **[Full Documentation](https://easytier.cn/en/)** | 🖥️ **[Web Console](https://easytier.cn/web)** | 📝 **[Download Releases](https://github.com/EasyTier/EasyTier/releases)** | 🧩 **[Third Party Tools](https://easytier.cn/en/guide/installation_gui.html#third-party-graphical-interfaces)** | ❤️ **[Sponsor](#sponsor)**
+基础版本来自 EasyTier 2.6.4，上游基点为 `8428a89d2dabc94c97d370ec607c6ca142473626`。
+当前 Pro 包的程序版本可能仍显示 `2.6.4`，请同时提供 Release 标签和包内 `BUILD_COMMIT`，不要只凭版本号判断是否包含某次修复。
 
-## Features
+## 下载与安装
 
-### Core Features
+从本仓库的 [Releases](https://github.com/yinpengfei/easytier-pro/releases) 下载。
+当前 Pro 发布流程提供 **Linux x86_64 / ARM64 的核心和 CLI**，不包含 WebUI 服务端或 Windows/macOS 节点安装包。
+PowerShell 脚本是 Linux 节点的批量安装控制端。
 
-- 🔒 **Decentralized**: Nodes are equal and independent, no centralized services required  
-- 🚀 **Easy to Use**: Multiple operation methods via web, client, and command line  
-- 🌍 **Cross-Platform**: Supports Win/MacOS/Linux/FreeBSD/Android and X86/ARM/MIPS architectures  
-- 🔐 **Secure**: AES-GCM or WireGuard encryption, prevents man-in-the-middle attacks  
+已有 Linux 节点升级：
 
-### Advanced Capabilities
-
-- 🔌 **Efficient NAT Traversal**: Supports UDP and IPv6 traversal, works with NAT4-NAT4 networks  
-- 🌐 **Subnet Proxy**: Nodes can share subnets for other nodes to access  
-- 🔄 **Intelligent Routing**: Latency priority and automatic route selection for best network experience  
-- ⚡ **High Performance**: Zero-copy throughout the entire link, supports TCP/UDP/WSS/WG protocols  
-
-### Network Optimization
-
-- 📊 **UDP Loss Resistance**: KCP/QUIC proxy optimizes latency and bandwidth in high packet loss environments  
-- 🔧 **Web Management**: Easy configuration and monitoring through web interface  
-- 🛠️ **Zero Config**: Simple deployment with statically linked executables  
-
-## Quick Start
-
-### 📥 Installation
-
-Choose the installation method that best suits your needs:
-
-Linux (Recommended):
-```bash
-curl -fsSL "https://github.com/EasyTier/EasyTier/blob/main/script/install.sh?raw=true" | sudo bash -s install
+```sh
+curl -fL https://raw.githubusercontent.com/yinpengfei/easytier-pro/main/script/install-pro.sh -o install-pro.sh
+sudo sh install-pro.sh --check
+sudo sh install-pro.sh --version pro-v2.6.4-1
 ```
 
-Homebrew (MacOS/Linux):
-```bash
-brew tap brewforge/chinese
-brew install --cask easytier-gui
+全新托管节点通过参数指定控制台，不写死服务地址：
+
+```sh
+sudo sh install-pro.sh --version pro-v2.6.4-1 \
+  --web-url 'wss://controller.example/ws/user' --hostname node-01
 ```
 
-Windows (Recommended, run with administrator privileges):
-```powershell
-irm "https://github.com/EasyTier/EasyTier/blob/main/script/install.ps1?raw=true" | iex
-```
+新节点注册到控制台后，还需分配网络模板和虚拟 IP。已有节点沿用原来的服务参数和配置。
+十多台机器批量安装、CSV 清单格式、SSH 要求和离线包使用见 [安装指南](docs/PRO_INSTALL.md)。
+本分支使用 `install-pro.sh` / `install-pro-fleet.ps1`；保留的上游 `script/install.sh`、`install.ps1`、`install.cmd` 仍指向官方原版。
 
-Install via cargo (Latest development version): 
-```bash
-cargo install --git https://github.com/EasyTier/EasyTier.git easytier
-```
+## WebUI 与兼容性
 
-[Install pre-built binary](https://github.com/EasyTier/EasyTier/releases) (Recommended, All platforms supported)
+WebUI 位于 `easytier-web`，可构建为内嵌前端的独立程序，由 systemd 等管理。
+当前 Pro Release 没有专用 WebUI Docker 镜像；自行构建方式见 [开发指南](docs/DEVELOPMENT.md)。
 
-[Install via Docker](https://easytier.cn/en/guide/installation.html#installation-methods)
+- 原版节点可参与基础组网，但不会执行新增的 Pro 路由策略。
+- 指定路径需要源、目标和中转节点支持 Pro 策略、收到配置，且相邻跳点已建立连接。
+- `best_quality` 不是强制经由 `via` 的路径模式。
+- 白名单是允许地址的集合，不是逐对源/目的 ACL；空名单表示不施加该限制。详见 [策略说明](PRO_README.md)。
 
-[Install OpenWrt ipk package](https://github.com/EasyTier/luci-app-easytier)
+## 当前状态
 
-Additional steps:
+| 范围 | 状态 |
+| --- | --- |
+| Linux x86_64 / ARM64 包 | `pro-v2.6.4-1` 已由 GitHub Actions 构建并发布 |
+| Pro 核心与 Web 针对性测试 | 有历史通过记录，见 [验证范围与对应源码](docs/PRO_VERIFICATION.md) |
+| 安装器 | 8 项隔离测试覆盖配置保留、校验、回滚和重复安装 |
+| 完整 TUN/真实停机回退/未授权中继验证 | 尚未完成完整端到端验收 |
+| 实例级自动恢复 | 存在已确认的恢复盲区，列为 [优先维护项](docs/ROADMAP.md) |
 
-[One-Click Register Service](https://easytier.cn/en/guide/network/oneclick-install-as-service.html) (Automatically start when the system boots and run in the background)
+CI 绿色不代表所有网络场景均已验证。上传源码、发布安装包、升级线上节点是三个独立步骤。
 
-### 🚀 Basic Usage
+## 一起维护
 
-#### Quick Networking with Shared Nodes
+可以从以下工作开始：
 
-EasyTier supports quick networking using shared public nodes. When you don't have a public IP, you can use the free shared nodes provided by the EasyTier community. Nodes will automatically attempt NAT traversal and establish P2P connections. When P2P fails, data will be relayed through shared nodes.
+- **Rust**：实例停止后的识别与恢复、配置下发失败处理、有序路径及回退测试。
+- **Vue / TypeScript**：总览真实状态、配置下发结果反馈、模板和表单校验。
+- **运维与测试**：不同系统的安装验证、独立维护通道下的停机回退测试、复现脚本。
+- **文档**：修正命令、补充可复现示例、英文翻译和已验证的平台记录。
 
-When using shared nodes, each node entering the network needs to provide the same `--network-name` and `--network-secret` parameters as the unique identifier of the network.
+先看 [贡献指南](CONTRIBUTING.md) 和 [路线图](docs/ROADMAP.md)，然后在
+[Issues](https://github.com/yinpengfei/easytier-pro/issues) 提交复现或认领任务。
+PR 请描述实际问题、修改后行为和已执行的检查，明确哪些验证尚未完成。
+发布、合并及生产部署由仓库维护者决定；提交 PR 不需要生产服务器访问权限。
 
-Taking two nodes as an example (Please use more complex network name to avoid conflicts):
+## 上游与许可
 
-1. Run on Node A:
-
-```bash
-# Run with administrator privileges
-sudo easytier-core -d --network-name abc --network-secret abc -p tcp://<SharedNodeIP>:11010
-```
-
-2. Run on Node B:
-
-```bash
-# Run with administrator privileges
-sudo easytier-core -d --network-name abc --network-secret abc -p tcp://<SharedNodeIP>:11010
-```
-
-After successful execution, you can check the network status using `easytier-cli`:
-
-```text
-| ipv4         | hostname       | cost  | lat_ms | loss_rate | rx_bytes | tx_bytes | tunnel_proto | nat_type | id         | version         |
-| ------------ | -------------- | ----- | ------ | --------- | -------- | -------- | ------------ | -------- | ---------- | --------------- |
-| 10.126.126.1 | abc-1          | Local | *      | *         | *        | *        | udp          | FullCone | 439804259  | 2.6.2-70e69a38~ |
-| 10.126.126.2 | abc-2          | p2p   | 3.452  | 0         | 17.33 kB | 20.42 kB | udp          | FullCone | 390879727  | 2.6.2-70e69a38~ |
-|              | PublicServer_a | p2p   | 27.796 | 0.000     | 50.01 kB | 67.46 kB | tcp          | Unknown  | 3771642457 | 2.6.2-70e69a38~ |
-```
-
-You can test connectivity between nodes:
-
-```bash
-# Test connectivity
-ping 10.126.126.1
-ping 10.126.126.2
-```
-
-Note: If you cannot ping through, it may be that the firewall is blocking incoming traffic. Please turn off the firewall or add allow rules.
-
-To improve availability, you can connect to multiple shared nodes simultaneously:
-
-```bash
-# Connect to multiple shared nodes
-sudo easytier-core -d --network-name abc --network-secret abc -p tcp://<SharedNodeIP1>:11010 -p udp://<SharedNodeIP2>:11010
-```
-
-Once your network is set up successfully, you can easily configure it to start automatically on system boot. Refer to the [One-Click Register Service guide](https://easytier.cn/en/guide/network/oneclick-install-as-service.html) for step-by-step instructions on registering EasyTier as a system service.
-
-#### Decentralized Networking
-
-EasyTier is fundamentally decentralized, with no distinction between server and client. As long as one device can communicate with any node in the virtual network, it can join the virtual network. Here's how to set up a decentralized network:
-
-1. Start First Node (Node A):
-
-```bash
-# Start the first node
-sudo easytier-core -i 10.144.144.1
-```
-
-After startup, this node will listen on the following ports by default:
-- TCP: 11010
-- UDP: 11010
-- WebSocket: 11011
-- WebSocket SSL: 11012
-- WireGuard: 11013
-
-2. Connect Second Node (Node B):
-
-```bash
-# Connect to the first node using its public IP
-sudo easytier-core -i 10.144.144.2 -p udp://FIRST_NODE_PUBLIC_IP:11010
-```
-
-3. Verify Connection:
-
-```bash
-# Test connectivity
-ping 10.144.144.2
-
-# View connected peers
-easytier-cli peer
-
-# View routing information
-easytier-cli route
-
-# View local node information
-easytier-cli node
-```
-
-For more nodes to join the network, they can connect to any existing node in the network using the `-p` parameter:
-
-```bash
-# Connect to any existing node using its public IP
-sudo easytier-core -i 10.144.144.3 -p udp://ANY_EXISTING_NODE_PUBLIC_IP:11010
-```
-
-### 🔍 Advanced Features
-
-#### Subnet Proxy
-
-Assuming the network topology is as follows, Node B wants to share its accessible subnet 10.1.1.0/24 with other nodes:
-
-```mermaid
-flowchart LR
-
-subgraph Node A Public IP 22.1.1.1
-nodea[EasyTier<br/>10.144.144.1]
-end
-
-subgraph Node B
-nodeb[EasyTier<br/>10.144.144.2]
-end
-
-id1[[10.1.1.0/24]]
-
-nodea <--> nodeb <-.-> id1
-```
-
-To share a subnet, add the `-n` parameter when starting EasyTier:
-
-```bash
-# Share subnet 10.1.1.0/24 with other nodes
-sudo easytier-core -i 10.144.144.2 -n 10.1.1.0/24
-```
-
-Subnet proxy information will automatically sync to each node in the virtual network, and each node will automatically configure the corresponding route. You can verify the subnet proxy setup:
-
-1. Check if the routing information has been synchronized (the proxy_cidrs column shows the proxied subnets):
-
-```bash
-# View routing information
-easytier-cli route
-```
-
-![Routing Information](/assets/image-3.png)
-
-2. Test if you can access nodes in the proxied subnet:
-
-```bash
-# Test connectivity to proxied subnet
-ping 10.1.1.2
-```
-
-#### WireGuard Integration
-
-EasyTier can act as a WireGuard server, allowing any device with a WireGuard client (including iOS and Android) to access the EasyTier network. Here's an example setup:
-
-```mermaid
-flowchart LR
-
-ios[[iPhone<br/>WireGuard Installed]]
-
-subgraph Node A Public IP 22.1.1.1
-nodea[EasyTier<br/>10.144.144.1]
-end
-
-subgraph Node B
-nodeb[EasyTier<br/>10.144.144.2]
-end
-
-id1[[10.1.1.0/24]]
-
-ios <-.-> nodea <--> nodeb <-.-> id1
-```
-
-1. Start EasyTier with WireGuard portal enabled:
-
-```bash
-# Listen on 0.0.0.0:11013 and use 10.14.14.0/24 subnet for WireGuard clients
-sudo easytier-core -i 10.144.144.1 --vpn-portal wg://0.0.0.0:11013/10.14.14.0/24
-```
-
-2. Get WireGuard client configuration:
-
-```bash
-# Get WireGuard client configuration
-easytier-cli vpn-portal
-```
-
-3. In the output configuration:
-   - Set `Interface.Address` to an available IP from the WireGuard subnet
-   - Set `Peer.Endpoint` to the public IP/domain of your EasyTier node
-   - Import the modified configuration into your WireGuard client
-
-#### Self-Hosted Public Shared Node
-
-You can run your own public shared node to help other nodes discover each other. A public shared node is just a regular EasyTier network (with same network name and secret) that other networks can connect to.
-
-To run a public shared node:
-
-```bash
-# No need to specify IPv4 address for public shared nodes
-sudo easytier-core --network-name mysharednode --network-secret mysharednode
-```
-
-## Related Projects
-
-- [ZeroTier](https://www.zerotier.com/): A global virtual network for connecting devices.
-- [TailScale](https://tailscale.com/): A VPN solution aimed at simplifying network configuration.
-
-### Contact Us
-
-- 💬 **[Telegram Group](https://t.me/easytier)**
-- 👥 **[QQ Group]**
-  - No.1 [949700262](https://qm.qq.com/q/wFoTUChqZW)
-  - No.2 [837676408](https://qm.qq.com/q/4V33DrfgHe)
-  - No.3 [957189589](https://qm.qq.com/q/YNyTQjwlai)
-
-## License
-
-EasyTier is released under the [LGPL-3.0](https://github.com/EasyTier/EasyTier/blob/main/LICENSE).
-
-## Sponsor
-
-CDN acceleration and security protection for this project are sponsored by Tencent EdgeOne.
-
-<p align="center">
-  <a href="https://edgeone.ai/?from=github" target="_blank">
-    <img src="assets/edgeone.png" width="200" alt="EdgeOne Logo">
-  </a>
-</p>
-
-Special thanks to [Langlang Cloud](https://langlangy.cn/?i26c5a5)  and [RainCloud](https://www.rainyun.com/NjM0NzQ1_) for sponsoring our public servers.
-
-<p align="center">
-<a href="https://langlangy.cn/?i26c5a5" target="_blank">
-<img src="assets/langlang.png" width="200">
-</a>
-<a href="https://langlangy.cn/?i26c5a5" target="_blank">
-<img src="assets/raincloud.png" width="200">
-</a>
-</p>
-
-
-If you find EasyTier helpful, please consider sponsoring us. Software development and maintenance require a lot of time and effort, and your sponsorship will help us better maintain and improve EasyTier.
-
-<p align="center">
-<img src="assets/wechat.png" width="200">
-<img src="assets/alipay.png" width="200">
-</p>
+保留上游 [英文说明](README_UPSTREAM.md)、[中文说明](README_UPSTREAM_CN.md) 及贡献指南。
+本分支遵循仓库 [LICENSE](LICENSE) 和各目录现有许可，保留原作者署名及许可证文件。
+基础组网功能和通用修复可以在确认复现边界后向上游反馈；Pro 管理、策略和安装问题请先在本仓库讨论。

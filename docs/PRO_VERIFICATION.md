@@ -1,6 +1,12 @@
 # Pro 验证记录
 
-日期：2026-12-01（北京时间）。这些结果对应本次提交源码；不表示全量上游测试或所有平台验收完成。
+日期：2026-12-01（北京时间）。以下核心/Web 结果对应首次修复源码快照（`ad482a1`），
+不表示后续所有提交、全量上游测试或所有平台验收完成。后续变更须单独核对测试记录。
+
+同日核对：`pro-v2.6.4-1`（`8d4515b`）的 Linux x86_64/ARM64 发布工作流已成功完成，
+该 workflow 包含安装器隔离测试，但没有执行下表的全部 Pro Rust 或 TUN 测试。
+[构建记录](https://github.com/yinpengfei/easytier-pro/actions/runs/46605569743)与
+[Release](https://github.com/yinpengfei/easytier-pro/releases/tag/pro-v2.6.4-1)可用于核对产物来源。
 
 ## 修复范围
 
