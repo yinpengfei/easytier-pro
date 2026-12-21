@@ -1,7 +1,9 @@
-name: EasyTier Pro Linux packages
+name: EasyTier Pro packages
 
 on:
   push:
+    branches: [main]
+    paths: ['.github/workflows/pro-release.yml']
     tags: ['pro-v*']
   workflow_dispatch:
 
@@ -12,6 +14,10 @@ concurrency:
   group: pro-packages-${{ github.ref }}
   cancel-in-progress: false
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
   build:
     strategy:
@@ -19,16 +25,27 @@ jobs:
       matrix:
         include:
           - os: ubuntu-24.04
+            platform: linux
             arch: x86_64
             target: x86_64-unknown-linux-musl
           - os: ubuntu-24.04-arm
+            platform: linux
             arch: aarch64
             target: aarch64-unknown-linux-musl
+          - os: macos-15
+            platform: macos
+            arch: aarch64
+            target: aarch64-apple-darwin
+          - os: windows-latest
+            platform: windows
+            arch: x86_64
+            target: x86_64-pc-windows-msvc
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v5
-      - name: Check installer and isolated rollback regressions
-        if: matrix.arch == 'x86_64'
+      - name: Check Linux installer regressions
+        if: matrix.platform == 'linux' && matrix.arch == 'x86_64'
         run: |
           sh -n script/install-pro.sh
           sudo python3 script/test-pro-installer.py
@@ -41,31 +58,68 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: pro-${{ matrix.target }}
-      - name: Build managed node and CLI
+          cache-on-failure: true
+      - name: Test relay failover on Apple Silicon
+        if: matrix.platform == 'macos'
+        run: |
+          test "$(uname -m)" = arm64
+          cargo test --locked -p easytier --lib pro_relay_failover -- --nocapture --test-threads=1
+      - name: Build core and CLI
         env:
           TARGET: ${{ matrix.target }}
         run: cargo build --locked --release --target "$TARGET" -p easytier --bin easytier-core --bin easytier-cli
-      - name: Package with checksums
+      - name: Package Linux and macOS
+        if: matrix.platform != 'windows'
         env:
           TARGET: ${{ matrix.target }}
+          PLATFORM: ${{ matrix.platform }}
           ARCH: ${{ matrix.arch }}
-          RELEASE_REF: ${{ github.ref_name }}
+          RELEASE_REF: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('pro-v2.6.4-build-{0}-{1}', github.run_number, github.run_attempt) }}
         run: |
-          mkdir -p package assets
+          set -euo pipefail
+          mkdir -p package release-assets
           cp "target/$TARGET/release/easytier-core" "target/$TARGET/release/easytier-cli" LICENSE package/
           printf '%s\n' "$RELEASE_REF" > package/VERSION
           git rev-parse HEAD > package/BUILD_COMMIT
           chmod 755 package/easytier-core package/easytier-cli
-          asset="easytier-pro-linux-$ARCH.tar.gz"
-          tar -czf "assets/$asset" -C package easytier-core easytier-cli LICENSE VERSION BUILD_COMMIT
-          (cd assets && sha256sum "$asset" > "$asset.sha256")
+          package/easytier-core --version
+          package/easytier-cli --help >/dev/null
+          if [ "$PLATFORM" = macos ]; then
+            lipo package/easytier-core -verify_arch arm64
+            lipo package/easytier-cli -verify_arch arm64
+          fi
+          asset="easytier-pro-$PLATFORM-$ARCH.tar.gz"
+          tar -czf "release-assets/$asset" -C package easytier-core easytier-cli LICENSE VERSION BUILD_COMMIT
+          (cd release-assets && shasum -a 256 "$asset" > "$asset.sha256")
+      - name: Package Windows x64
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        env:
+          TARGET: ${{ matrix.target }}
+          RELEASE_REF: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('pro-v2.6.4-build-{0}-{1}', github.run_number, github.run_attempt) }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force package, release-assets | Out-Null
+          Copy-Item "target/$env:TARGET/release/easytier-core.exe", "target/$env:TARGET/release/easytier-cli.exe", LICENSE package/
+          Copy-Item easytier/third_party/x86_64/*.dll, easytier/third_party/x86_64/*.sys package/
+          if (!(Test-Path package/wintun.dll)) { throw 'Missing wintun.dll' }
+          & ./package/easytier-core.exe --version
+          if ($LASTEXITCODE -ne 0) { throw 'easytier-core failed' }
+          & ./package/easytier-cli.exe --help | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw 'easytier-cli failed' }
+          Set-Content -Encoding ascii package/VERSION $env:RELEASE_REF
+          git rev-parse HEAD | Set-Content -Encoding ascii package/BUILD_COMMIT
+          $asset = 'easytier-pro-windows-x86_64.zip'
+          Compress-Archive -Path package/* -DestinationPath "release-assets/$asset"
+          $hash = (Get-FileHash -Algorithm SHA256 "release-assets/$asset").Hash.ToLowerInvariant()
+          Set-Content -Encoding ascii "release-assets/$asset.sha256" "$hash  $asset"
       - uses: actions/upload-artifact@v5
         with:
-          name: pro-linux-${{ matrix.arch }}
-          path: assets/*
+          name: pro-${{ matrix.platform }}-${{ matrix.arch }}
+          path: release-assets/*
           if-no-files-found: error
   release:
-    if: startsWith(github.ref, 'refs/tags/pro-v')
+    if: startsWith(github.ref, 'refs/tags/pro-v') || (github.event_name == 'push' && github.ref == 'refs/heads/main')
     needs: build
     runs-on: ubuntu-latest
     permissions:
@@ -74,16 +128,19 @@ jobs:
       - uses: actions/checkout@v5
       - uses: actions/download-artifact@v4
         with:
-          pattern: pro-linux-*
+          pattern: pro-*
           merge-multiple: true
-          path: assets
-      - name: Add installation scripts
+          path: release-assets
+      - name: Add Linux installation scripts
         run: |
-          cp script/install-pro.sh script/install-pro-fleet.ps1 script/install-all.ps1 script/pro-nodes.example.csv assets/
-          cp docs/PRO_INSTALL.md assets/INSTALL.md
+          cp script/install-pro.sh script/install-pro-fleet.ps1 script/install-all.ps1 script/pro-nodes.example.csv release-assets/
+          cp docs/PRO_INSTALL.md release-assets/INSTALL.md
       - uses: softprops/action-gh-release@v2
         with:
-          name: EasyTier Pro ${{ github.ref_name }}
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('pro-v2.6.4-build-{0}-{1}', github.run_number, github.run_attempt) }}
+          target_commitish: ${{ github.sha }}
+          name: EasyTier Pro ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('build {0}', github.run_number) }}
+          make_latest: ${{ startsWith(github.ref, 'refs/tags/') && 'true' || 'false' }}
           generate_release_notes: true
-          files: assets/*
+          files: release-assets/*
           fail_on_unmatched_files: true
