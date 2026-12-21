@@ -25,7 +25,6 @@ jobs:
           cleanup() { sudo "$PWD/easytier-cli" service --name com.easytier.proci uninstall || true; }
           trap cleanup EXIT
           sudo "$PWD/easytier-cli" service --name com.easytier.proci install --core-path "$PWD/easytier-core" --service-work-dir "$PWD" -- --no-tun --network-name proci --disable-env-parsing
-          sudo "$PWD/easytier-cli" service --name com.easytier.proci start
           sleep 5
           sudo "$PWD/easytier-cli" service --name com.easytier.proci status | tee status.txt
           grep -q 'Service is running' status.txt
