@@ -28,4 +28,16 @@ jobs:
           sleep 5
           sudo "$PWD/easytier-cli" service --name com.easytier.proci status | tee status.txt
           grep -q 'Service is running' status.txt
-          sudo launchctl print system/com.easytier.proci
+          sudo launchctl print system/com.easytier.proci | tee launchd.txt
+          grep -q 'runatload' launchd.txt
+          old_pid=$(awk '$1 == "pid" && $2 == "=" {print $3; exit}' launchd.txt)
+          test -n "$old_pid"
+          sudo kill -9 "$old_pid"
+          for attempt in {1..20}; do
+            sleep 1
+            new_pid=$(sudo launchctl print system/com.easytier.proci | awk '$1 == "pid" && $2 == "=" {print $3; exit}')
+            if [ -n "$new_pid" ] && [ "$new_pid" != "$old_pid" ]; then break; fi
+          done
+          test -n "$new_pid" && test "$new_pid" != "$old_pid"
+          sudo "$PWD/easytier-cli" service --name com.easytier.proci status | grep -q 'Service is running'
+          echo "launchd restarted service: $old_pid -> $new_pid"
