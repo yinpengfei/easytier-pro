@@ -29,6 +29,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: pro-macos-aarch64
+          cache-on-failure: true
       - name: Test relay failover selection and fault recovery
         run: cargo test --locked -p easytier --lib pro_relay_failover -- --nocapture --test-threads=1
       - name: Build core and CLI
@@ -38,8 +39,8 @@ jobs:
           set -euo pipefail
           mkdir -p package assets
           cp target/aarch64-apple-darwin/release/easytier-{core,cli} LICENSE package/
-          lipo -verify_arch arm64 package/easytier-core
-          lipo -verify_arch arm64 package/easytier-cli
+          lipo package/easytier-core -verify_arch arm64
+          lipo package/easytier-cli -verify_arch arm64
           package/easytier-core --version
           package/easytier-cli --help > /dev/null
           printf '%s\n' "${GITHUB_SHA}" > package/BUILD_COMMIT
