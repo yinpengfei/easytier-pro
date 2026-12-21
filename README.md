@@ -2,7 +2,7 @@
 
 [English](README_EN.md) · [安装](docs/PRO_INSTALL.md) · [参与维护](CONTRIBUTING.md) · [维护路线图](docs/ROADMAP.md) · [全部文档](docs/README.md)
 
-[![Linux packages](https://github.com/yinpengfei/easytier-pro/actions/workflows/pro-release.yml/badge.svg)](https://github.com/yinpengfei/easytier-pro/actions/workflows/pro-release.yml)
+[![Pro packages](https://github.com/yinpengfei/easytier-pro/actions/workflows/pro-release.yml/badge.svg)](https://github.com/yinpengfei/easytier-pro/actions/workflows/pro-release.yml)
 [![Release](https://img.shields.io/github/v/release/yinpengfei/easytier-pro)](https://github.com/yinpengfei/easytier-pro/releases)
 
 基于 [EasyTier](https://github.com/EasyTier/EasyTier) 的社区二次开发分支，面向多节点组网的集中管理、链路策略和批量运维。
@@ -25,7 +25,7 @@
 ## 下载与安装
 
 从本仓库的 [Releases](https://github.com/yinpengfei/easytier-pro/releases) 下载。
-当前 Pro 发布流程提供 **Linux x86_64 / ARM64 的核心和 CLI**，不包含 WebUI 服务端或 Windows/macOS 节点安装包。
+Pro 发布流程构建 **Linux x86_64 / ARM64、Windows x86_64 和 macOS Apple Silicon** 的核心与 CLI。macOS 安装与开机启动说明见 [安装指南](docs/PRO_INSTALL.md#macos-apple-silicon)。
 PowerShell 脚本是 Linux 节点的批量安装控制端。
 
 已有 Linux 节点升级：
