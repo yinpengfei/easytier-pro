@@ -1,0 +1,69 @@
+name: EasyTier Pro macOS Apple Silicon
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/pro-macos.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  macos-arm64:
+    permissions:
+      contents: write
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+      - name: Verify native Apple Silicon runner
+        run: test "$(uname -m)" = arm64
+      - uses: ./.github/actions/prepare-build
+        with:
+          target: aarch64-apple-darwin
+          gui: 'false'
+          pnpm: 'false'
+          token: ${{ secrets.GITHUB_TOKEN }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: pro-macos-aarch64
+      - name: Test relay failover selection and fault recovery
+        run: cargo test --locked -p easytier --lib pro_relay_failover -- --nocapture --test-threads=1
+      - name: Build core and CLI
+        run: cargo build --locked --release --target aarch64-apple-darwin -p easytier --bin easytier-core --bin easytier-cli
+      - name: Verify and package binaries
+        run: |
+          set -euo pipefail
+          mkdir -p package assets
+          cp target/aarch64-apple-darwin/release/easytier-{core,cli} LICENSE package/
+          lipo -verify_arch arm64 package/easytier-core
+          lipo -verify_arch arm64 package/easytier-cli
+          package/easytier-core --version
+          package/easytier-cli --help > /dev/null
+          printf '%s\n' "${GITHUB_SHA}" > package/BUILD_COMMIT
+          tar -czf assets/easytier-pro-macos-aarch64.tar.gz -C package easytier-core easytier-cli LICENSE BUILD_COMMIT
+          (cd assets && shasum -a 256 easytier-pro-macos-aarch64.tar.gz > easytier-pro-macos-aarch64.tar.gz.sha256)
+      - uses: actions/upload-artifact@v5
+        with:
+          name: easytier-pro-macos-aarch64
+          path: assets/*
+          if-no-files-found: error
+      - name: Publish macOS release
+        if: github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: macos-v${{ github.run_number }}-${{ github.run_attempt }}
+          target_commitish: ${{ github.sha }}
+          name: EasyTier Pro macOS Apple Silicon (build ${{ github.run_number }})
+          make_latest: false
+          body: |
+            Apple Silicon macOS command-line package with easytier-core and easytier-cli.
+            Built from commit ${{ github.sha }}.
+            Relay failover tests run on the Apple Silicon build runner before release.
+            The archive includes BUILD_COMMIT and a separate SHA-256 checksum.
+          files: assets/*
+          fail_on_unmatched_files: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
