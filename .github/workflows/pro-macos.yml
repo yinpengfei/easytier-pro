@@ -37,19 +37,19 @@ jobs:
       - name: Verify and package binaries
         run: |
           set -euo pipefail
-          mkdir -p package assets
+          mkdir -p package release-assets
           cp target/aarch64-apple-darwin/release/easytier-{core,cli} LICENSE package/
           lipo package/easytier-core -verify_arch arm64
           lipo package/easytier-cli -verify_arch arm64
           package/easytier-core --version
           package/easytier-cli --help > /dev/null
           printf '%s\n' "${GITHUB_SHA}" > package/BUILD_COMMIT
-          tar -czf assets/easytier-pro-macos-aarch64.tar.gz -C package easytier-core easytier-cli LICENSE BUILD_COMMIT
-          (cd assets && shasum -a 256 easytier-pro-macos-aarch64.tar.gz > easytier-pro-macos-aarch64.tar.gz.sha256)
+          tar -czf release-assets/easytier-pro-macos-aarch64.tar.gz -C package easytier-core easytier-cli LICENSE BUILD_COMMIT
+          (cd release-assets && shasum -a 256 easytier-pro-macos-aarch64.tar.gz > easytier-pro-macos-aarch64.tar.gz.sha256)
       - uses: actions/upload-artifact@v5
         with:
           name: easytier-pro-macos-aarch64
-          path: assets/*
+          path: release-assets/*
           if-no-files-found: error
       - name: Publish macOS release
         if: github.ref == 'refs/heads/main'
@@ -64,7 +64,7 @@ jobs:
             Built from commit ${{ github.sha }}.
             Relay failover tests run on the Apple Silicon build runner before release.
             The archive includes BUILD_COMMIT and a separate SHA-256 checksum.
-          files: assets/*
+          files: release-assets/*
           fail_on_unmatched_files: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
