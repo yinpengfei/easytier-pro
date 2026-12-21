@@ -90,6 +90,59 @@ sudo sh install-pro.sh --package-dir ./packages
 应先修正服务管理器/PID 文件，避免启动重复进程。
 核心和 CLI 都与目标包一致时，重复执行会跳过替换和重启，保留当前服务状态。
 
+## macOS Apple Silicon
+
+从 [Releases](https://github.com/yinpengfei/easytier-pro/releases) 选择包含
+`easytier-pro-macos-aarch64.tar.gz` 的版本。下面以 `macos-v3-1` 为例，
+可将 `RELEASE_TAG` 改为所需版本。此包提供核心与 CLI，支持 M 系列芯片。
+
+```bash
+RELEASE_TAG='macos-v3-1'
+WORK_DIR="$(mktemp -d)"
+cd "$WORK_DIR" || exit 1
+
+BASE_URL="https://github.com/yinpengfei/easytier-pro/releases/download/$RELEASE_TAG"
+curl -fLO "$BASE_URL/easytier-pro-macos-aarch64.tar.gz"
+curl -fLO "$BASE_URL/easytier-pro-macos-aarch64.tar.gz.sha256"
+shasum -a 256 -c easytier-pro-macos-aarch64.tar.gz.sha256 || exit 1
+tar -xzf easytier-pro-macos-aarch64.tar.gz
+
+sudo install -d /usr/local/lib/easytier-pro
+sudo install -m 755 easytier-core easytier-cli /usr/local/lib/easytier-pro/
+```
+
+注册系统服务时，将控制台地址替换为自己的地址：
+
+```bash
+sudo /usr/local/lib/easytier-pro/easytier-cli \
+  service --name com.easytier.pro install \
+  --core-path /usr/local/lib/easytier-pro/easytier-core \
+  --service-work-dir /usr/local/lib/easytier-pro \
+  -- -w 'wss://controller.example/ws/user' \
+  --hostname "$(hostname -s)" \
+  --disable-env-parsing
+```
+
+服务注册后立即启动，系统开机时由 `launchd` 自动加载，异常退出时自动重启。
+新设备上线后还需在控制台分配网络模板和虚拟 IP。
+
+```bash
+# 查看服务状态
+sudo /usr/local/lib/easytier-pro/easytier-cli service --name com.easytier.pro status
+
+# 查看节点和实际路径
+/usr/local/lib/easytier-pro/easytier-cli peer
+/usr/local/lib/easytier-pro/easytier-cli route trace 172.30.12.3
+
+# 停止、启动或卸载系统服务
+sudo /usr/local/lib/easytier-pro/easytier-cli service --name com.easytier.pro stop
+sudo /usr/local/lib/easytier-pro/easytier-cli service --name com.easytier.pro start
+sudo /usr/local/lib/easytier-pro/easytier-cli service --name com.easytier.pro uninstall
+```
+
+Apple Silicon GitHub Actions 已检查服务注册、运行和异常重启；真实设备重启、
+与控制台入网及实际网络路径仍应在目标 Mac 上检查。
+
 ## 备份、健康检查与回滚
 
 替换前验证 SHA-256、压缩包成员以及程序能否在本机执行。拒绝路径穿越和归档中的链接。
@@ -102,7 +155,7 @@ sudo sh install-pro.sh --package-dir ./packages
 
 ## 自动构建与包来源
 
-`.github/workflows/pro-release.yml` 为 Linux x86_64/ARM64 构建核心和 CLI。
+`.github/workflows/pro-release.yml` 为 Linux x86_64/ARM64、Windows x86_64 和 macOS Apple Silicon 构建核心与 CLI。
 推送 `pro-v*` 标签会构建并发布带 SHA-256 的 Release 包；手动运行只生成 Actions artifacts。
 需要仓库允许 GitHub Actions 运行。安装脚本不会退回下载 EasyTier 官方原版。
 若 Release 尚未生成，可使用离线包目录；未找到目标包时会在替换程序前失败。
